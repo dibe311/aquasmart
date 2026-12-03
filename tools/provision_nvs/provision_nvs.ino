@@ -39,7 +39,7 @@ void setKey(const String &key, const String &value) {
   prefs.begin("aquasmart", false);
   prefs.putString(key.c_str(), value);
   prefs.end();
-  Serial.printf("[NVS] %s tersimpan (%u karakter).\n", key.c_str(), value.length());
+  Serial.printf("[NVS] %s tersimpan.\n", key.c_str());
 }
 
 void setup() {
