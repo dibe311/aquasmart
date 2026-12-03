@@ -29,6 +29,42 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Suntik kredensial dari GitHub Secrets ke config.local.h — HANYA saat
+      # build tag (release). Build push biasa tetap pakai placeholder supaya
+      # artefaknya aman. Secrets yang dipakai: WIFI_SSID, WIFI_PASSWORD,
+      # DEVICE_KEY (isi di repo Settings → Secrets and variables → Actions).
+      # Kalau secret belum diisi, build tag GAGAL dengan pesan jelas — jangan
+      # sampai release ke-publish dengan kredensial placeholder.
+      - name: Suntik kredensial dari Secrets (khusus build tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          DEVICE_KEY: ${{ secrets.DEVICE_KEY }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, sys
+          p = "aquasmart_esp32/config.local.h"
+          s = open(p).read()
+          creds = {
+              "WIFI_SSID": os.environ.get("WIFI_SSID", ""),
+              "WIFI_PASSWORD": os.environ.get("WIFI_PASSWORD", ""),
+              "DEVICE_KEY": os.environ.get("DEVICE_KEY", ""),
+          }
+          missing = [k for k, v in creds.items() if not v]
+          if missing:
+              print(f"SECRETS BELUM DIISI: {', '.join(missing)} — isi di repo Settings → Secrets and variables → Actions, lalu tag ulang.")
+              sys.exit(1)
+          for name, val in creds.items():
+              esc = val.replace("\\", "\\\\").replace('"', '\\"')
+              old = f'constexpr char {name}[] = "GANTI_SEBELUM_UPLOAD";'
+              new = f'constexpr char {name}[] = "{esc}";'
+              assert s.count(old) == 1, f"pola tidak ketemu: {name}"
+              s = s.replace(old, new)
+          open(p, "w").write(s)
+          print("config.local.h terisi dari Secrets (3 kredensial).")
+          PYEOF
+
       - uses: arduino/setup-arduino-cli@v2
 
       - name: Install ESP32 core 4.0.0 + libraries
@@ -72,6 +108,17 @@ jobs:
         with:
           name: firmware-bin
           path: dist
+
+      # Pengaman: firmware release tidak boleh mengandung placeholder.
+      # (Kredensial asli disuntik dari Secrets saat build tag; kalau Secrets
+      # belum diisi, compile job sudah gagal duluan — ini lapis kedua.)
+      - name: Tolak firmware berkredensial placeholder
+        run: |
+          if strings dist/aquasmart_esp32.ino.bin | grep -q "GANTI_SEBELUM_UPLOAD"; then
+            echo "firmware masih pakai placeholder GANTI_SEBELUM_UPLOAD — isi Secrets (WIFI_SSID, WIFI_PASSWORD, DEVICE_KEY) lalu tag ulang."
+            exit 1
+          fi
+          echo "tidak ada placeholder di firmware."
 
       - name: FW_VERSION di kode harus sama dengan tag
         run: |
