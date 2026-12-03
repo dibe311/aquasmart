@@ -16,7 +16,7 @@ on:
       - "aquasmart_esp32/**"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   compile:
@@ -32,7 +32,7 @@ jobs:
             https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@4.0.0
-          arduino-cli lib install ArduinoJson OneWire DallasTemperature ESP32Servo "LiquidCrystal I2C"
+          arduino-cli lib install "ArduinoJson@7.4.3" "OneWire@2.3.8" "DallasTemperature@4.0.6" "ESP32Servo@3.2.1" "LiquidCrystal I2C@1.1.2"
 
       - name: Compile sketch (DOIT ESP32 DEVKIT V1, partisi Default 4MB)
         run: |
@@ -55,6 +55,8 @@ jobs:
   release:
     needs: compile
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +69,8 @@ jobs:
       - name: FW_VERSION di kode harus sama dengan tag
         run: |
           TAG="${GITHUB_REF_NAME#v}"
-          grep -q "FW_VERSION\[\] = \"$TAG\"" aquasmart_esp32/config.local.h \
-            || { echo "FW_VERSION di config.local.h bukan $TAG"; exit 1; }
+          grep -q "FW_VERSION\[\] = \"$TAG\"" aquasmart_esp32/version.h \
+            || { echo "FW_VERSION di version.h bukan $TAG"; exit 1; }
 
       - name: Ambil manifest release sebelumnya (untuk entri stable)
         run: |
@@ -77,6 +79,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         continue-on-error: true
 
+      # Catatan: stable TIDAK naik otomatis. Tanpa --stable, make_manifest.py
+      # memakai stable dari manifest sebelumnya (atau latest kalau belum ada).
+      # Promosi stable dilakukan eksplisit dengan --stable saat release
+      # berikutnya dibuat, setelah soak lolos (lihat OTA_DESIGN.md).
       - name: Buat manifest.json
         run: |
           TAG="${GITHUB_REF_NAME#v}"
