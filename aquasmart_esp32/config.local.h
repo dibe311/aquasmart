@@ -80,3 +80,15 @@ constexpr bool DEVELOPMENT_INSECURE_TLS = false;
 // Jarak dari muka sensor ultrasonik ke dasar kolam. UKUR dan sesuaikan!
 constexpr float TANK_HEIGHT_CM = 50.0f;
 constexpr uint32_t TELEMETRY_INTERVAL_MS = 10000;  // kirim telemetri tiap 10 detik
+
+// ================= OTA v1.1.0 =================
+// FW_VERSION HARUS sama dengan versi di manifest — kalau beda, ESP download ulang terus.
+constexpr char FW_VERSION[] = "1.1.0";
+// Manifest diambil dari backend sendiri (path di bawah, host ikut API_BASE).
+// Bisa ditimpa dari NVS (kunci ota_url) untuk pengujian, mis. server HTTP lokal.
+constexpr char OTA_MANIFEST_PATH[] = "/api/firmware/manifest";
+constexpr char OTA_BOARD[] = "esp32";
+constexpr int OTA_CHECK_HOUR_WIB = 3;      // cek update tiap hari jam 03:00 WIB
+constexpr int OTA_MAX_TRIAL_BOOTS = 3;     // gagal 3x boot -> rollback ke stabil
+constexpr uint32_t OTA_HEALTH_MIN_HEAP = 12000;
+constexpr bool OTA_CHECK_ON_BOOT = true;   // cek juga tiap boot (setelah NTP sinkron)

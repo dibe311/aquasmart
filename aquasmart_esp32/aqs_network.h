@@ -7,8 +7,14 @@
 // Diambil dari aqs_network.h v2 (16 Nov 2026) + satu perbaikan: turbidity_mapping_percent
 // sekarang memakai clarityPercent() dari aqs_sensors.h. Pemetaan lama (100 * (1 - sensorMv/5000))
 // skalanya terbalik: air jernih (Serial 94,3%) terbaca 0% di backend.
+//
+// v1.1.0: kredensial dibaca dari NVS (namespace "aquasmart") bila ada, dengan
+// config.local.h sebagai fallback. Jadi firmware hasil CI (tanpa kredensial)
+// tetap jalan di perangkat yang sudah di-provisioning sekali via USB.
+// NVS ditulis oleh sketch tools/provision_nvs — JANGAN kirim kredensial lewat chat.
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_random.h>
@@ -23,6 +29,38 @@ uint32_t netNextNetwork = 0, netNextTelemetry = 0, netNextWifi = 0, netOfflineAt
 uint32_t netFailures = 0;
 int netLastTelemetryStatus = 0;
 
+// ---- Konfigurasi runtime (NVS dulu, config.local.h sebagai fallback) ----
+String cfgSsid, cfgPass, cfgDeviceKey, cfgDeviceId, cfgApiBase, cfgOtaUrlOverride;
+bool cfgFromNvs = false;
+
+void loadConfigFromNvs() {
+  cfgSsid = String(WIFI_SSID);
+  cfgPass = String(WIFI_PASSWORD);
+  cfgDeviceKey = String(DEVICE_KEY);
+  cfgDeviceId = String(DEVICE_ID);
+  cfgApiBase = String(API_BASE);
+  cfgOtaUrlOverride = "";
+  Preferences prefs;
+  if (!prefs.begin("aquasmart", true)) return;
+  auto take = [&](const char *key, String &out) {
+    String v = prefs.getString(key, "");
+    if (v.length()) { out = v; cfgFromNvs = true; }
+  };
+  take("ssid", cfgSsid);
+  take("pass", cfgPass);
+  take("key", cfgDeviceKey);
+  take("id", cfgDeviceId);
+  take("api", cfgApiBase);
+  take("ota_url", cfgOtaUrlOverride);
+  prefs.end();
+}
+
+// URL manifest OTA: override NVS bila ada, kalau tidak host backend + path manifest.
+String netOtaManifestUrl() {
+  if (cfgOtaUrlOverride.length()) return cfgOtaUrlOverride;
+  return cfgApiBase + String(OTA_MANIFEST_PATH);
+}
+
 static const char *netAnalogPrefix[CH_COUNT] = {"turbidity", "tds"};
 
 // Jeda coba ulang: 1 detik, naik 2x tiap gagal, mentok 60 detik + jitter.
@@ -32,7 +70,7 @@ uint32_t netRetryInterval(uint32_t failures) {
 }
 
 bool netPrivateHttp() {
-  String base(API_BASE);
+  String base(cfgApiBase);
   if (!ALLOW_PRIVATE_LAN_HTTP || !base.startsWith("http://")) return false;
   String host = base.substring(7); int colon = host.indexOf(':');
   if (colon >= 0) host = host.substring(0, colon);
@@ -45,7 +83,7 @@ int netRequestApi(const String &path, const String &payload, String &response) {
   WiFiClient plain;
   WiFiClientSecure secure;
   HTTPClient http;
-  String base(API_BASE);
+  String base(cfgApiBase);
   if (base.startsWith("https://")) {
     if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure();
     else secure.setCACert(ROOT_CA);
@@ -57,7 +95,7 @@ int netRequestApi(const String &path, const String &payload, String &response) {
   http.setConnectTimeout(2000); http.setTimeout(2000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.useHTTP10(true);
-  http.addHeader("X-Device-Key", DEVICE_KEY);
+  http.addHeader("X-Device-Key", cfgDeviceKey);
   http.addHeader("Content-Type", "application/json");
   int status = payload.length() ? http.POST(payload) : http.GET();
   response = "";
@@ -78,7 +116,7 @@ void netBuildTelemetry() {
   JsonDocument body;
   time_t utc = time(nullptr); char timestamp[24]; struct tm tmUtc;
   gmtime_r(&utc, &tmUtc); strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &tmUtc);
-  body["device_id"] = DEVICE_ID; body["created_at"] = timestamp;
+  body["device_id"] = cfgDeviceId; body["created_at"] = timestamp;
   body["provenance"] = "device"; body["simulation"] = false; body["source"] = "hardware";
   body["source_session"] = netSessionId;
   body["temperature"] = nullptr;
@@ -113,12 +151,13 @@ void netBuildTelemetry() {
 }
 
 void initNetwork() {
-  netConfigured = String(WIFI_SSID) != "GANTI_SEBELUM_UPLOAD"
-    && String(WIFI_PASSWORD) != "GANTI_SEBELUM_UPLOAD"
-    && String(DEVICE_KEY) != "GANTI_SEBELUM_UPLOAD"
-    && String(DEVICE_ID) != "GANTI_SEBELUM_UPLOAD"
-    && String(API_BASE).indexOf("GANTI_SEBELUM_UPLOAD") < 0;
-  if (String(API_BASE).startsWith("https://") && !DEVELOPMENT_INSECURE_TLS
+  loadConfigFromNvs();
+  netConfigured = cfgSsid != "GANTI_SEBELUM_UPLOAD"
+    && cfgPass != "GANTI_SEBELUM_UPLOAD"
+    && cfgDeviceKey != "GANTI_SEBELUM_UPLOAD"
+    && cfgDeviceId != "GANTI_SEBELUM_UPLOAD"
+    && cfgApiBase.indexOf("GANTI_SEBELUM_UPLOAD") < 0;
+  if (cfgApiBase.startsWith("https://") && !DEVELOPMENT_INSECURE_TLS
       && String(ROOT_CA).indexOf("BEGIN CERTIFICATE") < 0) netConfigured = false;
   if (DEVELOPMENT_INSECURE_TLS) Serial.println("PERINGATAN: verifikasi identitas TLS DIMATIKAN. Hanya untuk pengembangan.");
   netSessionId = "esp32-" + String(uint32_t(ESP.getEfuseMac()), HEX) + "-" + String(esp_random(), HEX);
@@ -129,12 +168,12 @@ void initNetwork() {
   if (netConfigured) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
   }
   netOfflineAt = millis();
   Serial.println(netConfigured
-    ? "Konfigurasi jaringan termuat."
-    : "Konfigurasi jaringan belum lengkap: isi WIFI_SSID, WIFI_PASSWORD dan DEVICE_KEY di config.local.h. Sensor tetap jalan.");
+    ? (cfgFromNvs ? "Konfigurasi jaringan termuat (dari NVS)." : "Konfigurasi jaringan termuat.")
+    : "Konfigurasi jaringan belum lengkap: isi WIFI_SSID, WIFI_PASSWORD dan DEVICE_KEY di config.local.h atau provisioning NVS. Sensor tetap jalan.");
 }
 
 bool netOnline() { return netConnectedBefore && WiFi.status() == WL_CONNECTED; }
@@ -165,7 +204,7 @@ void networkTick(uint32_t now) {
   if (netPendingTelemetry.length() || due(now, netNextTelemetry)) {
     if (!netPendingTelemetry.length()) netBuildTelemetry();
     String response;
-    int status = netRequestApi("/api/devices/" + String(DEVICE_ID) + "/telemetry",
+    int status = netRequestApi("/api/devices/" + cfgDeviceId + "/telemetry",
                                netPendingTelemetry, response);
     netLastTelemetryStatus = status;
     if (status == 201 || status == 409 || status == 422) {
@@ -176,7 +215,7 @@ void networkTick(uint32_t now) {
       if (status == 422) Serial.println("[BACKEND] Server menolak payload (422). Tidak dikirim ulang.");
     } else {
       netFailures++;
-      if (status == 401) Serial.println("[BACKEND] Kunci perangkat salah (401). Cek DEVICE_KEY di config.local.h.");
+      if (status == 401) Serial.println("[BACKEND] Kunci perangkat salah (401). Cek DEVICE_KEY di config.local.h atau NVS.");
       else Serial.printf("[BACKEND] Gagal kirim (%d), coba lagi...\n", status);
       netNextNetwork = millis() + netRetryInterval(netFailures);
     }

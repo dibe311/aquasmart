@@ -10,6 +10,9 @@ bool feederOpen = false;
 int feedCount = 0;
 uint32_t feederOpenAt = 0, nextFeed = 0;
 
+// Didefinisikan di aqs_ota.h: true selama download/flash OTA — pakan dijeda.
+extern bool otaBusy;
+
 inline bool pumpEnabled()   { return ENABLE_PUMP; }
 inline bool feederEnabled() { return ENABLE_FEEDER; }
 
@@ -39,7 +42,7 @@ void initActuators() {
 }
 
 void beriPakan() {
-  if (!feederEnabled() || feederOpen) return;
+  if (!feederEnabled() || feederOpen || otaBusy) return;
   feedCount++;
   Serial.printf("\n[FEEDER #%d] Buka katup pakan (servo %d deg)...\n", feedCount, SERVO_OPEN_DEG);
   feeder.write(SERVO_OPEN_DEG);
