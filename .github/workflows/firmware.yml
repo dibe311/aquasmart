@@ -110,15 +110,27 @@ jobs:
           path: dist
 
       # Pengaman: firmware release tidak boleh mengandung placeholder.
-      # (Kredensial asli disuntik dari Secrets saat build tag; kalau Secrets
-      # belum diisi, compile job sudah gagal duluan — ini lapis kedua.)
-      - name: Tolak firmware berkredensial placeholder
+      # Cek POSITIF: firmware HARUS berisi DEVICE_KEY dari Secrets (bukti
+      # suntikan berhasil). Cek negatif "placeholder tidak ada" TIDAK bisa
+      # dipakai: aqs_network.h membandingkan config dengan literal
+      # "GANTI_SEBELUM_UPLOAD" untuk mendeteksi config placeholder — literal
+      # itu memang sengaja ada di binary. DEVICE_KEY dipakai karena panjang
+      # dan unik; SSID terlalu pendek untuk jadi bukti. (Salah gw di v1.1.3:
+      # guard lama false positive, compile job sebenarnya sudah benar.)
+      - name: Pastikan DEVICE_KEY dari Secrets ada di firmware
+        env:
+          DEVICE_KEY: ${{ secrets.DEVICE_KEY }}
         run: |
-          if strings dist/aquasmart_esp32.ino.bin | grep -q "GANTI_SEBELUM_UPLOAD"; then
-            echo "firmware masih pakai placeholder GANTI_SEBELUM_UPLOAD — isi Secrets (WIFI_SSID, WIFI_PASSWORD, DEVICE_KEY) lalu tag ulang."
+          if [ -z "$DEVICE_KEY" ]; then
+            echo "DEVICE_KEY secret belum diisi — isi di repo Settings → Secrets and variables → Actions, lalu tag ulang."
             exit 1
           fi
-          echo "tidak ada placeholder di firmware."
+          if strings dist/aquasmart_esp32.ino.bin | grep -q -F -- "$DEVICE_KEY"; then
+            echo "DEVICE_KEY dari Secrets ada di firmware."
+          else
+            echo "DEVICE_KEY dari Secrets TIDAK ada di firmware — suntikan gagal, jangan rilis."
+            exit 1
+          fi
 
       - name: FW_VERSION di kode harus sama dengan tag
         run: |
