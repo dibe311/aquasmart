@@ -1,0 +1,96 @@
+# AquaSmart firmware CI: compile check di setiap push, release .bin + manifest
+# saat tag v* dibuat. Release adalah sumber kebenaran versi; backend mengambil
+# .bin + manifest dari sini dan menyajikannya ke perangkat (desain hybrid).
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "aquasmart_esp32/**"
+      - "tools/make_manifest.py"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "aquasmart_esp32/**"
+
+permissions:
+  contents: write
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core 4.0.0 + libraries
+        run: |
+          arduino-cli config add board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@4.0.0
+          arduino-cli lib install ArduinoJson OneWire DallasTemperature ESP32Servo "LiquidCrystal I2C"
+
+      - name: Compile sketch (DOIT ESP32 DEVKIT V1, partisi Default 4MB)
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 \
+            --export-binaries aquasmart_esp32
+
+      - name: Cek ukuran .bin muat di slot OTA (maks 1.310.720 byte)
+        run: |
+          BIN=aquasmart_esp32/build/esp32.esp32.esp32doit-devkit-v1/aquasmart_esp32.ino.bin
+          SIZE=$(stat -c%s "$BIN")
+          echo "ukuran .bin: $SIZE byte"
+          test "$SIZE" -le 1310720 || { echo ".bin melebihi slot OTA!"; exit 1; }
+
+      - name: Simpan .bin sebagai artefak
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-bin
+          path: aquasmart_esp32/build/esp32.esp32.esp32doit-devkit-v1/aquasmart_esp32.ino.bin
+
+  release:
+    needs: compile
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware-bin
+          path: dist
+
+      - name: FW_VERSION di kode harus sama dengan tag
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          grep -q "FW_VERSION\[\] = \"$TAG\"" aquasmart_esp32/config.local.h \
+            || { echo "FW_VERSION di config.local.h bukan $TAG"; exit 1; }
+
+      - name: Ambil manifest release sebelumnya (untuk entri stable)
+        run: |
+          gh release download --pattern manifest.json --dir prev || echo "tidak ada manifest lama"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        continue-on-error: true
+
+      - name: Buat manifest.json
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PREV=""
+          test -f prev/manifest.json && PREV="--prev-manifest prev/manifest.json"
+          cp dist/aquasmart_esp32.ino.bin firmware.bin
+          python3 tools/make_manifest.py --bin firmware.bin --version "$TAG" \
+            --repo "${{ github.repository }}" $PREV --out manifest.json
+          cat manifest.json
+
+      - name: Buat GitHub Release
+        run: |
+          gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" \
+            --notes "AquaSmart ESP32 firmware ${{ github.ref_name }}. Lihat OTA_DESIGN.md untuk cara update perangkat." \
+            firmware.bin manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
