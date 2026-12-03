@@ -101,7 +101,16 @@ float clarityPercent() {
 float tdsPpm() {
   float volts = filteredMv[CH_TDS] / 1000.0f;
   float ppm = (133.42f * volts * volts * volts - 255.86f * volts * volts + 857.39f * volts) * 0.5f;
-  return ppm < 0 ? 0 : ppm;
+  if (ppm < 0) ppm = 0;
+  // Kompensasi suhu ke 25°C: konduktivitas larutan naik ~2% per °C, jadi
+  // ppm yang terukur pada suhu T dikoreksi ke 25°C dengan rumus standar
+  //   ppm25 = ppm / (1 + 0.02 * (T - 25))
+  // Hanya kalau suhu terbaca (finite); kalau tidak, pakai ppm tanpa kompensasi.
+  if (ENABLE_TEMPERATURE && isfinite(temperature)) {
+    ppm = ppm / (1.0f + 0.02f * (temperature - 25.0f));
+    if (ppm < 0) ppm = 0;
+  }
+  return ppm;
 }
 
 // ---------- HC-SR04 ----------

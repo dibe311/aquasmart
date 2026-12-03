@@ -56,6 +56,7 @@ void loadConfigFromNvs() {
 }
 
 // URL manifest OTA: override NVS bila ada, kalau tidak host backend + path manifest.
+// Override NVS (kunci ota_url) HARUS https — otaHttpGet menolak http://.
 String netOtaManifestUrl() {
   if (cfgOtaUrlOverride.length()) return cfgOtaUrlOverride;
   return cfgApiBase + String(OTA_MANIFEST_PATH);
@@ -189,8 +190,17 @@ void networkTick(uint32_t now) {
     // Tidak ada WiFi.begin() lagi di sini: begin() sudah sekali di initNetwork
     // dan auto-reconnect stack yang mengurus percobaan ulangnya. Memanggil
     // disconnect()+begin() berulang adalah sumber error "sta is connecting,
-    // cannot set config". Backstop tetap ada: offline > 5 menit -> restart.
-    if (now - netOfflineAt > 300000UL) ESP.restart();
+    // cannot set config".
+    // v1.1.1: backstop "offline > 5 menit -> ESP.restart()" DIHAPUS. Restart
+    // paksa saat WiFi mati justru membunuh sensor/aktuator yang masih jalan
+    // dan bisa mengulang loop reboot tanpa pernah memperbaiki WiFi.
+    // netOfflineAt hanya untuk diagnostik (log tiap 60 detik di bawah).
+    static uint32_t lastOfflineLog = 0;
+    if (now - lastOfflineLog >= 60000UL) {
+      lastOfflineLog = now;
+      Serial.printf("[WIFI] Masih offline %lu detik, menunggu auto-reconnect...\n",
+                    (unsigned long)((now - netOfflineAt) / 1000));
+    }
     return;
   }
   if (!netConnectedBefore) {

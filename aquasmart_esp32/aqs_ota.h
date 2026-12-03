@@ -1,15 +1,18 @@
 #pragma once
 
-// OTA pull v1.1.0 — model P2 + P3 modul praktikum OTA.
+// OTA pull v1.1.1 — model P2 + P3 modul praktikum OTA.
 // Alur: cek manifest harian jam 03:00 WIB (+ tiap boot) -> versi baru? -> download
-// .bin -> MD5 diverifikasi selama penulisan -> reboot ke TRIAL -> health check
-// lolos jadi VALID, gagal/crash 3x boot otomatis rollback ke versi stable.
+// .bin -> MD5 + SHA-256 diverifikasi selama penulisan -> reboot ke TRIAL ->
+// health check lolos jadi VALID, gagal 3x boot otomatis rollback ke versi stable.
 // Safe state AquaSmart: pompa/aerator TETAP NYALA selama update (ikan butuh
 // oksigen) dan feeder parkir tertutup + dijeda. Beda dari proyek lain yang
 // mematikan semua aktuator.
 // Kelemahan yang diakui (sama seperti modul P3): rollback butuh server —
 // kalau firmware baru crash sebelum WiFi tersambung, rollback tidak bisa
 // jalan dan perangkat harus di-flash ulang via USB.
+// OTA HANYA lewat https (manifest + .bin); URL http:// ditolak otaHttpGet.
+// v1.1.1: FW_VERSION + konstanta OTA pindah ke version.h; attempts hanya
+// dihitung saat health check benar-benar jalan; rollback pakai backoff.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -18,6 +21,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_task_wdt.h>
 #include <time.h>
 #include "aqs_common.h"
 #include "aqs_network.h"
@@ -26,6 +30,10 @@
 
 // Slot OTA board ini 1.310.720 byte (partisi Default 4MB with spiffs).
 constexpr uint32_t OTA_MAX_BIN_SIZE = 1310720UL;
+// Download dibatalkan kalau tidak ada data masuk selama ini (stall timeout).
+constexpr uint32_t OTA_DOWNLOAD_STALL_MS = 20000UL;
+// Jeda sebelum reboot setelah health check TRIAL gagal (supaya attempts maju).
+constexpr uint32_t OTA_TRIAL_FAIL_REBOOT_MS = 30000UL;
 
 // ---- State (Preferences namespace "ota", tetap ada walau reboot) ----
 String otaPending = "", otaLastGood = "", otaBlacklist = "";
@@ -33,6 +41,26 @@ int otaAttempts = 0;
 bool otaRollbackNeeded = false;
 bool otaBusy = false, otaHealthDone = false, otaBootChecked = false;
 int otaLastCheckDayWib = -1;
+// Backoff rollback: rbstep 0..3, rbnext = nilai millis() saat boleh coba lagi.
+// SKEMA WAKTU: rbnext disimpan sebagai millis(), BUKAN epoch — sengaja satu
+// skema supaya tidak bergantung NTP (rollback justru dibutuhkan saat jaringan
+// bermasalah). Konsekuensi: setelah reboot, nilai ini berarti "tunggu sampai
+// uptime mencapai nilai itu" — retry tertunda, konservatif dan aman.
+// Perbandingan pakai due() agar tahan wrap millis() ~49 hari.
+int otaRbStep = 0;
+uint32_t otaRbNext = 0;
+// Reboot terjadwal setelah health check TRIAL gagal (0 = tidak ada).
+uint32_t otaRebootAt = 0;
+
+// Delay backoff rollback per langkah: 60 dtk, 5 mnt, 15 mnt, 60 mnt (cap).
+uint32_t otaRbDelayMs(int step) {
+  switch (step) {
+    case 0: return 60000UL;
+    case 1: return 300000UL;
+    case 2: return 900000UL;
+    default: return 3600000UL;
+  }
+}
 
 void otaLoadState() {
   Preferences prefs;
@@ -43,6 +71,8 @@ void otaLoadState() {
   otaBlacklist = prefs.getString("blacklist", "");
   otaRollbackNeeded = prefs.getBool("rbneed", false);
   otaLastCheckDayWib = prefs.getInt("lastday", -1);
+  otaRbStep = prefs.getInt("rbstep", 0);
+  otaRbNext = prefs.getUInt("rbnext", 0);
   prefs.end();
 }
 
@@ -55,6 +85,8 @@ void otaSaveState() {
   prefs.putString("blacklist", otaBlacklist);
   prefs.putBool("rbneed", otaRollbackNeeded);
   prefs.putInt("lastday", otaLastCheckDayWib);
+  prefs.putInt("rbstep", otaRbStep);
+  prefs.putUInt("rbnext", otaRbNext);
   prefs.end();
 }
 
@@ -90,32 +122,34 @@ String otaUrlHost(const String &url) {
 }
 
 // ---- HTTP GET absolut (manifest + .bin), TLS pakai ROOT_CA yang sama ----
-// X-Device-Key hanya dikirim kalau host-nya sama dengan backend (jangan
-// bocorkan kunci ke server lain, mis. saat manifest ditimpa ke URL uji).
-bool otaHttpGet(const String &url, HTTPClient &http, WiFiClientSecure &secure, WiFiClient &plain) {
-  if (url.startsWith("https://")) {
-    if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure();
-    else secure.setCACert(ROOT_CA);
-    secure.setHandshakeTimeout(5);
-    if (!http.begin(secure, url)) return false;
-  } else {
-    if (!http.begin(plain, url)) return false;
+// OTA HANYA lewat https: URL http:// ditolak di sini (return false).
+// X-Device-Key hanya dikirim kalau host-nya sama dengan backend DAN skema
+// https (http sudah ditolak di atas, jadi kondisi ini selalu terpenuhi —
+// ditulis eksplisit supaya niatnya jelas, jangan bocorkan kunci ke server lain,
+// mis. saat manifest ditimpa ke URL uji).
+bool otaHttpGet(const String &url, HTTPClient &http, WiFiClientSecure &secure) {
+  if (!url.startsWith("https://")) {
+    Serial.println("[OTA] OTA butuh https — URL http ditolak.");
+    return false;
   }
-  if (otaUrlHost(url) == otaUrlHost(cfgApiBase)) {
+  if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure();
+  else secure.setCACert(ROOT_CA);
+  secure.setHandshakeTimeout(5);
+  if (!http.begin(secure, url)) return false;
+  if (url.startsWith("https://") && otaUrlHost(url) == otaUrlHost(cfgApiBase)) {
     http.addHeader("X-Device-Key", cfgDeviceKey);
   }
   http.setConnectTimeout(5000);
   http.setTimeout(15000);
-  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   return true;
 }
 
 bool otaFetchManifest(JsonDocument &doc, String &err) {
   String url = netOtaManifestUrl() + "?device_id=" + cfgDeviceId + "&fw=" + String(FW_VERSION);
   WiFiClientSecure secure;
-  WiFiClient plain;
   HTTPClient http;
-  if (!otaHttpGet(url, http, secure, plain)) { err = "http.begin gagal"; return false; }
+  if (!otaHttpGet(url, http, secure)) { err = "http.begin gagal / bukan https"; return false; }
   int status = http.GET();
   if (status != 200) { err = "manifest HTTP " + String(status); http.end(); return false; }
   String body = http.getString();
@@ -153,16 +187,24 @@ void otaEnterSafeState() {
   Serial.println("[OTA] Safe state: pompa TETAP NYALA, feeder ditutup & dijeda.");
 }
 
-// ---- Download .bin dengan verifikasi MD5 selama penulisan ----
-bool otaDownloadAndFlash(const char *url, const char *md5, uint32_t size, const String &version) {
+// ---- Download .bin dengan verifikasi MD5 + SHA-256 selama penulisan ----
+// sha256 boleh string kosong (manifest lama tanpa sha256): cek SHA dilewati,
+// MD5 tetap wajib. Kalau sha256 ada dan tidak cocok -> abort seperti MD5 gagal.
+// CATATAN: verifikasi SHA-256 TIDAK memakai mbedtls/sha256.h langsung — header
+// itu tidak ada di ESP32 core 4.0.0 (mbedTLS 4.x, API legacy dihapus; header
+// juga tidak ada di include path sketch). Sebagai gantinya dipakai
+// Update.setSHA256() bawaan core: hashing streaming yang sama (seluruh payload,
+// cakupan identik dengan MD5), dievaluasi saat Update.end(), dan gagal dengan
+// UPDATE_ERROR_SHA256 kalau tidak cocok.
+bool otaDownloadAndFlash(const char *url, const char *md5, const char *sha256,
+                         uint32_t size, const String &version) {
   if (size == 0 || size > OTA_MAX_BIN_SIZE) {
     Serial.println("[OTA] Ukuran .bin tidak muat di slot OTA.");
     return false;
   }
   WiFiClientSecure secure;
-  WiFiClient plain;
   HTTPClient http;
-  if (!otaHttpGet(String(url), http, secure, plain)) {
+  if (!otaHttpGet(String(url), http, secure)) {
     Serial.println("[OTA] http.begin gagal.");
     return false;
   }
@@ -183,15 +225,28 @@ bool otaDownloadAndFlash(const char *url, const char *md5, uint32_t size, const 
     http.end();
     return false;
   }
+  bool useSha = sha256 != nullptr && sha256[0] != '\0';
+  if (useSha && !Update.setSHA256(sha256)) {
+    // setSHA256 false = string bukan 64 karakter hex -> manifest tidak valid.
+    Serial.println("[OTA] SHA-256 manifest tidak valid (bukan 64 karakter hex).");
+    Update.abort();
+    http.end();
+    return false;
+  }
   MD5Builder md5b;
   md5b.begin();
   WiFiClient *stream = http.getStreamPtr();
   uint8_t buf[1024];
   size_t written = 0;
   uint32_t lastPrint = millis();
-  while (http.connected() && written < size) {
+  uint32_t lastDataAt = millis();
+  // Kondisi (connected || available): data yang masih di buffer tetap dibaca
+  // walau koneksi sudah menutup. Stall timeout 20 detik tanpa data -> abort.
+  while ((http.connected() || stream->available()) && written < size) {
+    esp_task_wdt_reset();  // feed watchdog selama download (bisa makan waktu)
     size_t avail = stream->available();
     if (avail) {
+      lastDataAt = millis();
       size_t n = stream->readBytes(buf, avail > sizeof(buf) ? sizeof(buf) : avail);
       md5b.add(buf, n);
       if (Update.write(buf, n) != n) {
@@ -206,6 +261,12 @@ bool otaDownloadAndFlash(const char *url, const char *md5, uint32_t size, const 
         Serial.printf("[OTA] Download %u/%u byte\n", written, size);
       }
     } else {
+      if (millis() - lastDataAt > OTA_DOWNLOAD_STALL_MS) {
+        Serial.println("[OTA] Download macet 20 detik tanpa data, dibatalkan.");
+        Update.abort();
+        http.end();
+        return false;
+      }
       delay(1);
     }
     yield();
@@ -223,19 +284,27 @@ bool otaDownloadAndFlash(const char *url, const char *md5, uint32_t size, const 
     Update.abort();
     return false;
   }
+  // Update.end() sekaligus mengevaluasi SHA-256 (kalau setSHA256 dipakai).
   if (!Update.end()) {
-    Serial.println("[OTA] Update.end gagal.");
+    if (useSha && Update.getError() == UPDATE_ERROR_SHA256) {
+      Serial.println("[OTA] SHA-256 tidak cocok.");
+    } else {
+      Serial.printf("[OTA] Update.end gagal (error %u).\n", Update.getError());
+    }
     return false;
   }
+  if (useSha) Serial.println("[OTA] SHA-256 cocok.");
   Serial.printf("[OTA] Firmware %s terpasang, reboot ke TRIAL.\n", version.c_str());
   return true;
 }
 
 // ---- Health check proyek (P3): WiFi + heap + sensor yang benar-benar jalan ----
+// v1.1.1: syarat tempFound DIBUANG — sensor suhu yang dicabut (temperature
+// jadi NAN) harus terdeteksi gagal, bukan lolos karena "tidak ditemukan".
 bool otaHealthCheck() {
   if (!netOnline()) return false;
   if (ESP.getFreeHeap() < OTA_HEALTH_MIN_HEAP) return false;
-  if (ENABLE_TEMPERATURE && tempFound && !isfinite(temperature)) return false;
+  if (ENABLE_TEMPERATURE && !isfinite(temperature)) return false;
   if (!adcReady) return false;
   for (int i = 0; i < CH_COUNT; ++i) {
     if (analogEnabled[i] && (filteredMv[i] < 0 || filteredMv[i] > 3300)) return false;
@@ -253,10 +322,8 @@ void otaCheckNow() {
     Serial.println("[OTA] Rollback tertunda didahulukan.");
     return;
   }
-  if (otaPending.length() && otaPending != otaLastGood) {
-    Serial.println("[OTA] Masih TRIAL, cek update ditunda.");
-    return;
-  }
+  // v1.1.1: fetch manifest DULU, baru putuskan soal TRIAL — versi perbaikan
+  // (latest > pending) boleh menggantikan trial yang sedang berjalan.
   JsonDocument doc;
   String err;
   if (!otaFetchManifest(doc, err)) {
@@ -269,6 +336,13 @@ void otaCheckNow() {
   }
   JsonObject latest = doc["latest"];
   String ver = latest["version"] | "";
+  if (otaPending.length() && otaPending != otaLastGood) {
+    if (otaCmpVer(ver, otaPending) <= 0) {
+      Serial.println("[OTA] Masih TRIAL, cek update ditunda (tidak ada versi lebih baru).");
+      return;
+    }
+    Serial.println("[OTA] Versi perbaikan " + ver + " tersedia saat TRIAL — lanjut update.");
+  }
   if (otaCmpVer(ver, String(FW_VERSION)) <= 0) {
     Serial.println("[OTA] Sudah versi terbaru.");
     return;
@@ -280,7 +354,7 @@ void otaCheckNow() {
   Serial.println("[OTA] Versi baru tersedia: " + ver);
   otaEnterSafeState();
   bool ok = otaDownloadAndFlash(latest["url"] | "", latest["md5"] | "",
-                                latest["size"] | 0u, ver);
+                                latest["sha256"] | "", latest["size"] | 0u, ver);
   otaBusy = false;
   if (ok) {
     otaPending = ver;
@@ -295,28 +369,41 @@ void otaCheckNow() {
   }
 }
 
+// Rollback gagal: naikkan langkah backoff (maks 3), jadwalkan coba berikutnya.
+void otaRollbackFail() {
+  if (otaRbStep < 3) otaRbStep++;
+  otaRbNext = millis() + otaRbDelayMs(otaRbStep);
+  otaSaveState();
+  Serial.printf("[OTA] Rollback gagal, coba lagi dalam %lu detik (langkah %d).\n",
+                (unsigned long)(otaRbDelayMs(otaRbStep) / 1000), otaRbStep);
+}
+
 void otaRollback() {
   JsonDocument doc;
   String err;
   if (!otaFetchManifest(doc, err)) {
     Serial.println("[OTA] Rollback gagal: " + err);
+    otaRollbackFail();
     return;
   }
   JsonObject stable = doc["stable"];
   String ver = stable["version"] | "";
   if (ver.length() == 0) {
     Serial.println("[OTA] Manifest tidak punya versi stable.");
+    otaRollbackFail();
     return;
   }
   Serial.println("[OTA] Rollback ke stabil " + ver);
   otaEnterSafeState();
   bool ok = otaDownloadAndFlash(stable["url"] | "", stable["md5"] | "",
-                                stable["size"] | 0u, ver);
+                                stable["sha256"] | "", stable["size"] | 0u, ver);
   otaBusy = false;
   if (ok) {
     otaPending = ver;
     otaLastGood = ver;
     otaRollbackNeeded = false;
+    otaRbStep = 0;
+    otaRbNext = 0;
     otaSaveState();
     otaReport("rollback", ver);
     delay(500);
@@ -324,10 +411,16 @@ void otaRollback() {
   } else {
     otaReport("rollback_failed", ver);
     setPompa(true);
+    otaRollbackFail();
   }
 }
 
-// Dipanggil di setup() setelah initNetwork(): hitung boot TRIAL, tandai rollback.
+// Dipanggil di setup() setelah initNetwork(): load state + deteksi rollback
+// yang sudah dijadwalkan (attempts > MAX dari state tersimpan).
+// v1.1.1: TIDAK ada increment attempts di sini — boot yang mati WiFi / mati
+// listrik sebelum health check jalan JANGAN dihitung sebagai trial gagal.
+// Attempts hanya naik di otaTick, sekali per boot, saat health check
+// benar-benar jalan (butuh netOnline).
 void otaBoot() {
   otaLoadState();
   if (otaLastGood.length() == 0) {
@@ -335,8 +428,6 @@ void otaBoot() {
     otaSaveState();
   }
   if (otaPending.length() && otaPending != otaLastGood) {
-    otaAttempts++;
-    otaSaveState();
     Serial.printf("[OTA] Boot TRIAL %s (percobaan ke-%d).\n", otaPending.c_str(), otaAttempts);
     if (otaAttempts > OTA_MAX_TRIAL_BOOTS) {
       Serial.println("[OTA] TRIAL gagal 3x, rollback ke stabil dijadwalkan.");
@@ -351,11 +442,38 @@ void otaBoot() {
   }
 }
 
+// Jitter deterministik 0–29 menit dari hash FNV-1a device ID — perangkat
+// tidak semuanya cek manifest di menit yang sama.
+int otaDailyJitterMin() {
+  uint32_t h = 2166136261UL;
+  for (size_t i = 0; i < cfgDeviceId.length(); ++i) {
+    h ^= (uint8_t)cfgDeviceId[i];
+    h *= 16777619UL;
+  }
+  return (int)(h % 30);
+}
+
 // Dipanggil tiap loop(): validasi TRIAL, rollback tertunda, cek harian 03:00 WIB.
 void otaTick(uint32_t now) {
   if (otaBusy || !netConfigured) return;
+  // Reboot terjadwal setelah health check TRIAL gagal: pompa tetap nyala,
+  // feeder diparkir tertutup, lalu restart supaya attempts maju.
+  if (otaRebootAt != 0 && due(now, otaRebootAt)) {
+    otaRebootAt = 0;
+    setPompa(true);
+    if (feederEnabled() && feederOpen) {
+      feeder.write(SERVO_CLOSED_DEG);
+      feederOpen = false;
+    }
+    Serial.println("[OTA] Reboot untuk percobaan TRIAL berikutnya.");
+    delay(100);
+    ESP.restart();
+  }
+  // Rollback tertunda — hanya dicoba kalau sudah waktunya (backoff).
   if (otaRollbackNeeded && netOnline()) {
-    otaRollback();
+    if (otaRbNext == 0 || due(now, otaRbNext)) {
+      otaRollback();
+    }
     return;
   }
   // Validasi TRIAL sekali per boot, setelah 60 detik + WiFi tersambung.
@@ -369,7 +487,23 @@ void otaTick(uint32_t now) {
       otaReport("valid", otaLastGood);
       Serial.println("[OTA] Health check lolos — versi " + otaLastGood + " VALID.");
     } else {
-      Serial.println("[OTA] Health check GAGAL — tetap TRIAL sampai boot berikutnya.");
+      // Health check GAGAL: ini satu-satunya tempat attempts naik.
+      otaAttempts++;
+      otaSaveState();
+      otaReport("health_failed", otaPending);
+      if (otaAttempts > OTA_MAX_TRIAL_BOOTS) {
+        Serial.println("[OTA] Health check GAGAL 3x, rollback ke stabil dijadwalkan.");
+        otaBlacklist += "," + otaPending + ",";
+        otaPending = "";
+        otaRollbackNeeded = true;
+        otaSaveState();
+      } else {
+        // Belum capai batas: jadwalkan reboot ~30 detik supaya attempts
+        // maju menuju rollback (tanpa ini TRIAL macet selamanya).
+        otaRebootAt = now + OTA_TRIAL_FAIL_REBOOT_MS;
+        Serial.printf("[OTA] Health check GAGAL (percobaan ke-%d) — reboot dalam 30 detik.\n",
+                      otaAttempts);
+      }
     }
     return;
   }
@@ -380,11 +514,15 @@ void otaTick(uint32_t now) {
     otaCheckNow();
     return;
   }
-  // Cek harian jam 03:00 WIB (WIB = UTC+7).
+  // Cek harian jam 03:00 WIB + jitter 0–30 menit (WIB = UTC+7).
+  // Perangkat yang boot jam 03:25 dengan jitter 10 tetap cek hari itu
+  // (menit 25 >= 10), dan dayWib mencegah cek dua kali sehari.
   time_t epoch = time(nullptr) + 7 * 3600;
   int dayWib = (int)(epoch / 86400);
   int hourWib = (int)((epoch % 86400) / 3600);
-  if (hourWib == OTA_CHECK_HOUR_WIB && dayWib != otaLastCheckDayWib) {
+  int minWib = (int)((epoch % 3600) / 60);
+  if (hourWib == OTA_CHECK_HOUR_WIB && minWib >= otaDailyJitterMin()
+      && dayWib != otaLastCheckDayWib) {
     otaLastCheckDayWib = dayWib;
     otaSaveState();
     otaCheckNow();
@@ -399,10 +537,10 @@ void handleOtaSerial() {
       Serial.println("[OTA] Cek update manual...");
       otaCheckNow();
     } else if (cmd == 'V' || cmd == 'v') {
-      Serial.printf("[OTA] FW %s | pending=%s | attempts=%d | lastGood=%s | blacklist=%s | rollback=%s | manifest=%s\n",
+      Serial.printf("[OTA] FW %s | pending=%s | attempts=%d | lastGood=%s | blacklist=%s | rollback=%s | rbstep=%d | manifest=%s\n",
                     FW_VERSION, otaPending.c_str(), otaAttempts, otaLastGood.c_str(),
                     otaBlacklist.c_str(), otaRollbackNeeded ? "ya" : "tidak",
-                    netOtaManifestUrl().c_str());
+                    otaRbStep, netOtaManifestUrl().c_str());
     } else {
       // Bukan perintah OTA — kembalikan ke buffer perintah lain (P/F).
       // Serial tidak bisa "unread", jadi simpan dan proses di sini:

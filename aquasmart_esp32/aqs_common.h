@@ -1,7 +1,16 @@
 #pragma once
 
 #include <Arduino.h>
+
+// v1.1.1: pakai config.local.h kalau ada, kalau tidak pakai config.example.h
+// (placeholder — WiFi tidak connect, sensor tetap jalan). version.h SELALU
+// di-include: FW_VERSION + konstanta OTA tinggal di sana, bukan di config.
+#if __has_include("config.local.h")
 #include "config.local.h"
+#else
+#include "config.example.h"
+#endif
+#include "version.h"
 
 // Pin bergantian dengan fungsi lain dan harus bisa jadi output.
 // GPIO34-39 hanya input, jadi tidak boleh dipakai relay, servo, DS18B20 atau TRIG.

@@ -1,6 +1,7 @@
 #pragma once
 
 // Semua pengaturan pin dan parameter ada di sini. Ubah di file ini saja.
+// Versi firmware + konstanta OTA pindah ke version.h (v1.1.1).
 
 // ================= PIN =================
 // Pin yang dipakai: 13 14 25 26 27 32 33 34 35. GPIO12 sengaja TIDAK dipakai (strapping pin, bisa gagal boot).
@@ -30,7 +31,12 @@ constexpr bool PUMP_ON_AT_BOOT    = true;   // sirkulasi pompa langsung ON saat 
 constexpr int  SERVO_CLOSED_DEG   = 0;
 constexpr int  SERVO_OPEN_DEG     = 60;
 constexpr uint32_t FEED_OPEN_MS     = 1500;    // katup terbuka 1,5 detik
-constexpr uint32_t FEED_INTERVAL_MS = 60000;   // pakan otomatis tiap 1 menit
+// Jadwal pakan produksi (default): jam 07:00 & 17:00 WIB, butuh NTP sinkron.
+// FEED_INTERVAL_MS hanya dipakai kalau FEED_USE_INTERVAL = true (mode tes).
+constexpr uint32_t FEED_INTERVAL_MS = 60000;   // pakan otomatis tiap 1 menit (mode tes)
+constexpr int  FEED_HOUR_1        = 7;        // slot pakan pertama (WIB)
+constexpr int  FEED_HOUR_2        = 17;       // slot pakan kedua (WIB)
+constexpr bool FEED_USE_INTERVAL   = false;    // true = pakai interval millis (pengujian), false = jadwal jam NTP
 
 // ================= INTERVAL =================
 constexpr uint32_t REPORT_INTERVAL_MS = 2000;  // Serial + LCD tiap 2 detik
@@ -46,8 +52,14 @@ constexpr char WIFI_PASSWORD[] = "GANTI_SEBELUM_UPLOAD";
 constexpr char DEVICE_ID[] = "AQS-KOLAM-01";
 constexpr char DEVICE_KEY[] = "GANTI_SEBELUM_UPLOAD";
 // No trailing slash. Hostname harus cocok dengan sertifikat TLS server.
+// API_BASE saat ini domain sandbox instabox.tech (kemungkinan sementara).
+// Kalau backend pindah domain, ganti API_BASE di sini (atau provisioning NVS,
+// kunci "api") — sertifikat di ROOT_CA mungkin juga perlu disesuaikan.
 constexpr char API_BASE[] = "https://8080-agq2swa3jeubkqdzpr77ayjfri.instabox.tech";
 constexpr char NTP_SERVER[] = "pool.ntp.org";
+// Bundel DUA root CA (v1.1.1): Amazon Root CA 1 (untuk *.instabox.tech) +
+// ISRG Root X1 (Let's Encrypt, untuk domain lain yang pakai LE).
+// Override NVS ota_url untuk pengujian juga HARUS https.
 constexpr char ROOT_CA[] = R"PEM(-----BEGIN CERTIFICATE-----
 MIIEkjCCA3qgAwIBAgITBn+USionzfP6wq4rAfkI7rnExjANBgkqhkiG9w0BAQsF
 ADCBmDELMAkGA1UEBhMCVVMxEDAOBgNVBAgTB0FyaXpvbmExEzARBgNVBAcTClNj
@@ -74,21 +86,40 @@ eyKdpwAJfqxGF4PcnCZXmTA5YpaP7dreqsXMGz7KQ2hsVxa81Q4gLv7/wmpdLqBK
 bRRYh5TmOTFffHPLkIhqhBGWJ6bt2YFGpn6jcgAKUj6DiAdjd4lpFw85hdKrCEVN
 0FE6/V1dN2RMfjCyVSRCnTawXZwXgWHxyvkQAiSr6w10kY17RSlQOYiypok1JR4U
 akcjMS9cmvqtmg5iUaQqqcT5NJ0hGA==
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----)PEM";
 constexpr bool ALLOW_PRIVATE_LAN_HTTP = false;
 constexpr bool DEVELOPMENT_INSECURE_TLS = false;
 // Jarak dari muka sensor ultrasonik ke dasar kolam. UKUR dan sesuaikan!
 constexpr float TANK_HEIGHT_CM = 50.0f;
 constexpr uint32_t TELEMETRY_INTERVAL_MS = 10000;  // kirim telemetri tiap 10 detik
-
-// ================= OTA v1.1.0 =================
-// FW_VERSION HARUS sama dengan versi di manifest — kalau beda, ESP download ulang terus.
-constexpr char FW_VERSION[] = "1.1.0";
-// Manifest diambil dari backend sendiri (path di bawah, host ikut API_BASE).
-// Bisa ditimpa dari NVS (kunci ota_url) untuk pengujian, mis. server HTTP lokal.
-constexpr char OTA_MANIFEST_PATH[] = "/api/firmware/manifest";
-constexpr char OTA_BOARD[] = "esp32";
-constexpr int OTA_CHECK_HOUR_WIB = 3;      // cek update tiap hari jam 03:00 WIB
-constexpr int OTA_MAX_TRIAL_BOOTS = 3;     // gagal 3x boot -> rollback ke stabil
-constexpr uint32_t OTA_HEALTH_MIN_HEAP = 12000;
-constexpr bool OTA_CHECK_ON_BOOT = true;   // cek juga tiap boot (setelah NTP sinkron)
