@@ -35,5 +35,10 @@ static_assert(SERVO_OPEN_DEG >= 0 && SERVO_OPEN_DEG <= 180, "Sudut buka tidak va
 
 enum AnalogChannel { CH_TURBIDITY, CH_TDS, CH_COUNT };
 
+// v1.1.1: true kalau task loop berhasil didaftarkan ke task watchdog
+// (didefinisikan di aquasmart_esp32.ino). reset() hanya dipanggil kalau true,
+// kalau tidak log dibanjiri "task not found".
+extern bool wdtActive;
+
 // Aman terhadap overflow millis() setiap ~49 hari.
 inline bool due(uint32_t now, uint32_t deadline) { return int32_t(now - deadline) >= 0; }

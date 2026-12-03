@@ -243,7 +243,7 @@ bool otaDownloadAndFlash(const char *url, const char *md5, const char *sha256,
   // Kondisi (connected || available): data yang masih di buffer tetap dibaca
   // walau koneksi sudah menutup. Stall timeout 20 detik tanpa data -> abort.
   while ((http.connected() || stream->available()) && written < size) {
-    esp_task_wdt_reset();  // feed watchdog selama download (bisa makan waktu)
+    if (wdtActive) esp_task_wdt_reset();  // feed watchdog selama download (bisa makan waktu)
     size_t avail = stream->available();
     if (avail) {
       lastDataAt = millis();

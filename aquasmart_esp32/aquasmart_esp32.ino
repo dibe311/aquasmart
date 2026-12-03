@@ -7,6 +7,7 @@
 #include "aqs_ota.h"
 
 uint32_t nextReport = 0;
+bool wdtActive = false;  // true kalau task loop berhasil didaftarkan ke task watchdog
 
 void setup() {
   Serial.begin(115200);
@@ -18,14 +19,21 @@ void setup() {
   // v1.1.1: task watchdog 30 detik (API IDF 5.x / ESP32 core 4.0.0).
   // Kalau loop macet > 30 detik, watchdog panic + reboot. Di-feed tiap
   // iterasi loop() dan di dalam loop download OTA (aqs_ota.h).
+  // PERBAIKAN 2026-12-03: IDF sudah menginisialisasi WDT saat boot, jadi
+  // esp_task_wdt_init() gagal (ESP_ERR_INVALID_STATE) dan add() tidak pernah
+  // jalan — reset() lalu error "task not found" tiap iterasi. Pakai
+  // reconfigure (jalan walau WDT sudah aktif), dan daftarkan task loop
+  // TANPA menunggu init berhasil.
   esp_task_wdt_config_t wdtCfg = {
     .timeout_ms = 30000,
     .idle_core_mask = 0,
     .trigger_panic = true,
   };
-  if (esp_task_wdt_init(&wdtCfg) == ESP_OK) {
-    esp_task_wdt_add(NULL);  // daftarkan task loop (setup berjalan di task yang sama)
-  } else {
+  if (esp_task_wdt_reconfigure(&wdtCfg) != ESP_OK) {
+    esp_task_wdt_init(&wdtCfg);  // WDT belum terinisialisasi sama sekali
+  }
+  wdtActive = (esp_task_wdt_add(NULL) == ESP_OK);  // daftarkan task loop
+  if (!wdtActive) {
     Serial.println("[WDT] Gagal mengaktifkan task watchdog.");
   }
 
@@ -49,7 +57,7 @@ void loop() {
     networkTick(now);           // kirim telemetri ke backend tiap 10 detik (kalau WiFi tersambung)
     otaTick(now);               // v1.1.1: validasi TRIAL, rollback, cek update 03:00 WIB
   }
-  esp_task_wdt_reset();       // feed watchdog tiap iterasi loop
+  if (wdtActive) esp_task_wdt_reset();  // feed watchdog tiap iterasi loop
 
   if (due(now, nextReport)) {
     nextReport = now + REPORT_INTERVAL_MS;
