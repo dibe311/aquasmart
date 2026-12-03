@@ -21,8 +21,13 @@ permissions:
 jobs:
   compile:
     runs-on: ubuntu-latest
+    # Repo ini SHA-256 (bukan SHA-1): checkout v4 gagal fetch ("couldn't find
+    # remote ref") karena git init lokalnya SHA-1. checkout v6 mendeteksi
+    # format repo, dan GIT_DEFAULT_HASH jadi pengaman tambahan.
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: arduino/setup-arduino-cli@v2
 
@@ -58,8 +63,10 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: actions/download-artifact@v4
         with:
