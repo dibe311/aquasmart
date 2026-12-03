@@ -36,7 +36,7 @@ constexpr uint32_t FEED_OPEN_MS     = 1500;    // katup terbuka 1,5 detik
 constexpr uint32_t FEED_INTERVAL_MS = 60000;   // pakan otomatis tiap 1 menit (mode tes)
 constexpr int  FEED_HOUR_1        = 7;        // slot pakan pertama (WIB)
 constexpr int  FEED_HOUR_2        = 17;       // slot pakan kedua (WIB)
-constexpr bool FEED_USE_INTERVAL   = false;    // true = pakai interval millis (pengujian), false = jadwal jam NTP
+constexpr bool FEED_USE_INTERVAL   = true;     // v1.1.2 TES OTA: pakan tiap 60 detik; balikin ke false (jadwal 07:00 & 17:00) setelah bukti OTA didapat
 
 // ================= INTERVAL =================
 constexpr uint32_t REPORT_INTERVAL_MS = 2000;  // Serial + LCD tiap 2 detik
