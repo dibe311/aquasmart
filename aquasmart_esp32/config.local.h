@@ -33,10 +33,10 @@ constexpr int  SERVO_OPEN_DEG     = 60;
 constexpr uint32_t FEED_OPEN_MS     = 1500;    // katup terbuka 1,5 detik
 // Jadwal pakan produksi (default): jam 07:00 & 17:00 WIB, butuh NTP sinkron.
 // FEED_INTERVAL_MS hanya dipakai kalau FEED_USE_INTERVAL = true (mode tes).
-constexpr uint32_t FEED_INTERVAL_MS = 60000;   // pakan otomatis tiap 1 menit (mode tes)
+constexpr uint32_t FEED_INTERVAL_MS = 100000;  // pakan otomatis tiap 100 detik (mode tes)
 constexpr int  FEED_HOUR_1        = 7;        // slot pakan pertama (WIB)
 constexpr int  FEED_HOUR_2        = 17;       // slot pakan kedua (WIB)
-constexpr bool FEED_USE_INTERVAL   = true;     // v1.1.3: TETAP interval 60 detik (keputusan Dimas 2026-12-04 01:05 — jadwal pakan 60s aja, bukan 07:00 & 17:00)
+constexpr bool FEED_USE_INTERVAL   = true;     // v1.1.4: TETAP interval 100 detik (keputusan Dimas 2026-12-04 01:29)
 
 // ================= INTERVAL =================
 constexpr uint32_t REPORT_INTERVAL_MS = 2000;  // Serial + LCD tiap 2 detik
