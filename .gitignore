@@ -1,1 +1,6 @@
 aquasmart_esp32/build/
+# config.local.h berisi kredensial lokal (SSID/PASS/KEY) — jangan ter-commit ke depan. File yang sudah ter-commit berisi placeholder saja.
+aquasmart_esp32/config.local.h
+
+
+
