@@ -260,7 +260,6 @@ bool otaDownloadAndFlash(const char *url, const char *md5, const char *sha256,
         lastPrint = millis();
         Serial.printf("[OTA] Download %u/%u byte\n", written, size);
       }
-    } else {
       if (millis() - lastDataAt > OTA_DOWNLOAD_STALL_MS) {
         Serial.println("[OTA] Download macet 20 detik tanpa data, dibatalkan.");
         Update.abort();
@@ -541,6 +540,9 @@ void handleOtaSerial() {
                     FW_VERSION, otaPending.c_str(), otaAttempts, otaLastGood.c_str(),
                     otaBlacklist.c_str(), otaRollbackNeeded ? "ya" : "tidak",
                     otaRbStep, netOtaManifestUrl().c_str());
+    } else if (cmd == 'W' || cmd == 'w') {
+      Serial.println("[PORTAL] Paksa nyala lewat Serial...");
+      portalStart();
     } else {
       // Bukan perintah OTA — kembalikan ke buffer perintah lain (P/F).
       // Serial tidak bisa "unread", jadi simpan dan proses di sini:
