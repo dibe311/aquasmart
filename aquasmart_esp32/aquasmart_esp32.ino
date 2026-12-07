@@ -4,6 +4,7 @@
 #include "aqs_sensors.h"
 #include "aqs_display.h"
 #include "aqs_network.h"
+#include "aqs_portal.h"   // v1.2.0: portal setup WiFi (scan + pilih + password)
 #include "aqs_ota.h"
 
 uint32_t nextReport = 0;
@@ -57,6 +58,7 @@ void loop() {
     networkTick(now);           // kirim telemetri ke backend tiap 10 detik (kalau WiFi tersambung)
     otaTick(now);               // v1.1.1: validasi TRIAL, rollback, cek update 03:00 WIB
   }
+  portalTick(now);              // v1.2.0: portal setup WiFi (cepat, scan async — katup tetap tepat waktu)
   if (wdtActive) esp_task_wdt_reset();  // feed watchdog tiap iterasi loop
 
   if (due(now, nextReport)) {
