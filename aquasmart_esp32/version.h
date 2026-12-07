@@ -6,7 +6,7 @@
 // aqs_common.h SELALU include file ini, dengan atau tanpa config.local.h.
 
 // FW_VERSION HARUS sama dengan versi di manifest — kalau beda, ESP download ulang terus.
-constexpr char FW_VERSION[] = "1.1.4";
+constexpr char FW_VERSION[] = "1.2.0";
 
 // Manifest diambil dari backend sendiri (path di bawah, host ikut API_BASE).
 // Bisa ditimpa dari NVS (kunci ota_url) untuk pengujian — override HARUS https,
