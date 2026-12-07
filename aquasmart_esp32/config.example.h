@@ -40,6 +40,10 @@ constexpr int  FEED_HOUR_1        = 7;        // slot pakan pertama (WIB)
 constexpr int  FEED_HOUR_2        = 17;       // slot pakan kedua (WIB)
 constexpr bool FEED_USE_INTERVAL   = false;    // true = pakai interval millis (pengujian), false = jadwal jam NTP
 
+// ================= PORTAL WIFI (v1.2.0) =================
+constexpr char PORTAL_AP_SSID[] = "AquaSmart-Setup";  // hotspot setup (terbuka)
+constexpr uint32_t PORTAL_OFFLINE_SECS = 60;          // nyala otomatis setelah offline 60 detik
+
 // ================= INTERVAL =================
 constexpr uint32_t REPORT_INTERVAL_MS = 2000;  // Serial + LCD tiap 2 detik
 
