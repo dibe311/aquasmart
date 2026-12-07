@@ -315,11 +315,22 @@ bool otaHealthCheck() {
   return true;
 }
 
-void otaCheckNow() {
-  if (otaBusy || !netOnline()) return;
+// ---- Keputusan update (v1.3.0): dipisah dari otaCheckNow() supaya perintah
+// "ota_check" dari dashboard bisa ACK setelah keputusan manifest — bukan
+// setelah download selesai (perintah kedaluwarsa 300 detik, download ~1,2 MB
+// bisa lebih lama). otaCheckNow() tetap berperilaku identik via wrapper.
+struct OtaDecision {
+  String version, url, md5, sha256;
+  uint32_t size = 0;
+};
+
+// return: 0 = tidak ada update (sudah terbaru / ditunda / dilewati),
+//         1 = ada update (d terisi), -1 = manifest gagal diambil
+int otaDecideUpdate(OtaDecision &d) {
+  if (otaBusy || !netOnline()) return 0;
   if (otaRollbackNeeded) {
     Serial.println("[OTA] Rollback tertunda didahulukan.");
-    return;
+    return 0;
   }
   // v1.1.1: fetch manifest DULU, baru putuskan soal TRIAL — versi perbaikan
   // (latest > pending) boleh menggantikan trial yang sedang berjalan.
@@ -327,45 +338,60 @@ void otaCheckNow() {
   String err;
   if (!otaFetchManifest(doc, err)) {
     Serial.println("[OTA] " + err);
-    return;
+    return -1;
   }
   if (String(doc["board"] | "") != String(OTA_BOARD)) {
     Serial.println("[OTA] Manifest bukan untuk board ini.");
-    return;
+    return 0;
   }
   JsonObject latest = doc["latest"];
   String ver = latest["version"] | "";
   if (otaPending.length() && otaPending != otaLastGood) {
     if (otaCmpVer(ver, otaPending) <= 0) {
       Serial.println("[OTA] Masih TRIAL, cek update ditunda (tidak ada versi lebih baru).");
-      return;
+      return 0;
     }
     Serial.println("[OTA] Versi perbaikan " + ver + " tersedia saat TRIAL — lanjut update.");
   }
   if (otaCmpVer(ver, String(FW_VERSION)) <= 0) {
     Serial.println("[OTA] Sudah versi terbaru.");
-    return;
+    return 0;
   }
   if (otaIsBlacklisted(ver)) {
     Serial.println("[OTA] Versi " + ver + " di-blacklist, dilewati.");
-    return;
+    return 0;
   }
   Serial.println("[OTA] Versi baru tersedia: " + ver);
+  d.version = ver;
+  d.url = latest["url"] | "";
+  d.md5 = latest["md5"] | "";
+  d.sha256 = latest["sha256"] | "";
+  d.size = latest["size"] | 0u;
+  return 1;
+}
+
+void otaApplyUpdate(const OtaDecision &d) {
   otaEnterSafeState();
-  bool ok = otaDownloadAndFlash(latest["url"] | "", latest["md5"] | "",
-                                latest["sha256"] | "", latest["size"] | 0u, ver);
+  bool ok = otaDownloadAndFlash(d.url.c_str(), d.md5.c_str(), d.sha256.c_str(),
+                                d.size, d.version);
   otaBusy = false;
   if (ok) {
-    otaPending = ver;
+    otaPending = d.version;
     otaAttempts = 0;
     otaSaveState();
-    otaReport("updated", ver);
+    otaReport("updated", d.version);
     delay(500);
     ESP.restart();
   } else {
-    otaReport("failed", ver);
+    otaReport("failed", d.version);
     setPompa(true);
   }
+}
+
+void otaCheckNow() {
+  if (otaBusy || !netOnline()) return;
+  OtaDecision d;
+  if (otaDecideUpdate(d) == 1) otaApplyUpdate(d);
 }
 
 // Rollback gagal: naikkan langkah backoff (maks 3), jadwalkan coba berikutnya.
