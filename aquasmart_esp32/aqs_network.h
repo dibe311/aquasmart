@@ -427,6 +427,41 @@ static void wifiTick(uint32_t now) {
   }
 }
 
+// ---- v1.4.1: teks status WiFi untuk LCD + Serial ----
+// Dua baris 16 kolom untuk halaman WiFi di LCD (dipakai updateDisplay di .ino).
+String wifiLcdLine0() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return ("WiFi:" + WiFi.SSID()).substring(0, 16);
+  }
+  if (WiFi.getMode() == WIFI_AP_STA) return "WiFi: PORTAL";
+  return "WiFi: OFFLINE";
+}
+
+String wifiLcdLine1() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return WiFi.localIP().toString();  // IPv4 maks 15 karakter, muat 16 kolom
+  }
+  if (WiFi.getMode() == WIFI_AP_STA) return String(PORTAL_AP_SSID);
+  switch (wifiState) {
+    case WIFI_SCANNING: return "memindai...";
+    case WIFI_CONNECTING:
+    case WIFI_BEGIN_WAIT: return "menyambung...";
+    case WIFI_BACKOFF: return "coba lagi...";
+    default: return "tidak ada sinyal";
+  }
+}
+
+static const char *wifiStateText() {
+  switch (wifiState) {
+    case WIFI_IDLE: return "idle";
+    case WIFI_SCANNING: return "memindai";
+    case WIFI_BEGIN_WAIT: return "menunggu begin";
+    case WIFI_CONNECTING: return "menyambung";
+    case WIFI_BACKOFF: return "backoff";
+  }
+  return "?";
+}
+
 void networkTick(uint32_t now) {
   if (!netConfigured) return;
   bool connected = WiFi.status() == WL_CONNECTED;
@@ -446,7 +481,8 @@ void networkTick(uint32_t now) {
   }
   if (!netConnectedBefore) {
     netConnectedBefore = true; netFailures = 0;
-    Serial.printf("WiFi tersambung, IP %s\n", WiFi.localIP().toString().c_str());
+    Serial.printf("WiFi tersambung ke %s, IP %s\n",
+                  WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
     configTime(0, 0, NTP_SERVER);
     netNextNetwork = now;
   }
