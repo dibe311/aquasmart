@@ -226,6 +226,11 @@ int netRequestApi(const String &path, const String &payload, String &response) {
   http.addHeader("X-Device-Key", cfgDeviceKey);
   http.addHeader("Content-Type", "application/json");
   int status = payload.length() ? http.POST(payload) : http.GET();
+  if (status < 0) {
+    // v1.4.2: nama error-nya ikut di-log ("connection failed" / "send failed" /
+    // "read timeout" dsb) supaya -1 tidak lagi misterius.
+    Serial.printf("[NET] Request gagal: %d (%s)\n", status, http.errorToString(status).c_str());
+  }
   response = "";
   if (status > 0) {
     auto stream = http.getStreamPtr(); uint32_t began = millis();
@@ -460,6 +465,69 @@ static const char *wifiStateText() {
     case WIFI_BACKOFF: return "backoff";
   }
   return "?";
+}
+
+// ---- v1.4.2: diagnosis koneksi bertahap (perintah Serial 'D') ----
+// Tes DNS -> TCP -> TLS -> HTTPS ke backend, satu tahap sekali, supaya
+// ketahuan persis di tahap mana koneksi mati (bukan cuma "-1").
+// Langkah TLS pakai HOSTNAME (bukan IP) supaya SNI benar — server ini
+// shared hosting, sertifikatnya dipilih berdasarkan SNI.
+static String netHostOf(const String &url) {
+  int s = url.indexOf("://");
+  if (s < 0) return url;
+  String rest = url.substring(s + 3);
+  int slash = rest.indexOf('/');
+  return slash < 0 ? rest : rest.substring(0, slash);
+}
+
+void netDiagnose() {
+  Serial.println("[DIAG] Tes koneksi backend bertahap...");
+  if (!netConfigured) { Serial.println("[DIAG] Konfigurasi jaringan belum lengkap."); return; }
+  if (WiFi.status() != WL_CONNECTED) { Serial.println("[DIAG] WiFi belum tersambung."); return; }
+  String host = netHostOf(cfgApiBase);
+  Serial.printf("[DIAG] Host: %s\n", host.c_str());
+  // 1. DNS
+  IPAddress ip;
+  if (!WiFi.hostByName(host.c_str(), ip)) {
+    Serial.println("[DIAG] 1. DNS: GAGAL (host tidak ter-resolve)");
+    return;
+  }
+  Serial.printf("[DIAG] 1. DNS: OK -> %s\n", ip.toString().c_str());
+  // 2. TCP 443
+  WiFiClient tcp;
+  tcp.setTimeout(5000);
+  if (!tcp.connect(ip, 443)) {
+    Serial.println("[DIAG] 2. TCP 443: GAGAL (tidak bisa nyambung ke port 443)");
+    return;
+  }
+  Serial.println("[DIAG] 2. TCP 443: OK");
+  tcp.stop();
+  // 3. TLS handshake (pakai hostname supaya SNI benar)
+  WiFiClientSecure secure;
+  if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure(); else secure.setCACert(ROOT_CA);
+  secure.setHandshakeTimeout(10);
+  if (!secure.connect(host.c_str(), 443)) {
+    Serial.println("[DIAG] 3. TLS handshake: GAGAL (sertifikat / jam / timeout)");
+    Serial.printf("[DIAG]    Jam ESP sekarang: %ld (harus > 1704067200)\n", (long)time(nullptr));
+    return;
+  }
+  Serial.println("[DIAG] 3. TLS handshake: OK");
+  secure.stop();
+  // 4. HTTPS GET /healthz
+  WiFiClientSecure s2;
+  if (DEVELOPMENT_INSECURE_TLS) s2.setInsecure(); else s2.setCACert(ROOT_CA);
+  s2.setHandshakeTimeout(10);
+  HTTPClient http;
+  if (!http.begin(s2, "https://" + host + "/healthz")) {
+    Serial.println("[DIAG] 4. HTTPS: http.begin gagal");
+    return;
+  }
+  http.setConnectTimeout(5000);
+  http.setTimeout(10000);
+  int status = http.GET();
+  Serial.printf("[DIAG] 4. HTTPS GET /healthz: HTTP %d (%s)\n",
+                status, http.errorToString(status).c_str());
+  http.end();
 }
 
 void networkTick(uint32_t now) {
