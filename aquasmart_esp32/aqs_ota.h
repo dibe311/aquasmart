@@ -134,7 +134,7 @@ bool otaHttpGet(const String &url, HTTPClient &http, WiFiClientSecure &secure) {
   }
   if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure();
   else secure.setCACert(ROOT_CA);
-  secure.setHandshakeTimeout(5);
+  secure.setHandshakeTimeout(10);  // v1.4.3: 5 -> 10 (alasan sama seperti netRequestApi)
   if (!http.begin(secure, url)) return false;
   if (url.startsWith("https://") && otaUrlHost(url) == otaUrlHost(cfgApiBase)) {
     http.addHeader("X-Device-Key", cfgDeviceKey);
