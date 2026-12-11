@@ -6,7 +6,7 @@
 // aqs_common.h SELALU include file ini, dengan atau tanpa config.local.h.
 
 // FW_VERSION HARUS sama dengan versi di manifest — kalau beda, ESP download ulang terus.
-constexpr char FW_VERSION[] = "1.3.0";
+constexpr char FW_VERSION[] = "1.4.0";  // v1.4.0: multi-WiFi — scan + konek jaringan tersimpan
 
 constexpr uint32_t CMD_POLL_INTERVAL_MS = 30000UL;  // v1.3.0: polling perintah dashboard tiap 30 detik
 
