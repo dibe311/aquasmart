@@ -6,6 +6,11 @@
 // jadi jalan saat device offline total (kasus 4 Des: hotspot mati + NVS
 // kosong = tidak ada cara ganti WiFi tanpa USB).
 //
+// v1.4.0: simpan WiFi jadi TAMBAH ke daftar jaringan tersimpan (maks 5),
+// bukan menimpa satu-satunya SSID. SSID yang sama = password diupdate.
+// Selama portal nyala, portal ikut mencoba jaringan tersimpan yang ketemu
+// di scan — kalau tersambung, portal mati sendiri.
+//
 // Cara pakai:
 //   - Otomatis: kalau offline > PORTAL_OFFLINE_SECS (60 dtk), portal nyala
 //     sendiri. Hotspot: PORTAL_AP_SSID (terbuka, tanpa password — standar
@@ -33,6 +38,8 @@ static WebServer portalServer(80);
 static bool portalActive = false;
 static bool portalScanDone = false;
 static uint32_t portalStartedAt = 0;
+static uint32_t portalLastScan = 0;   // v1.4.0: scan ulang berkala saat portal nyala
+static uint32_t portalLastTry = 0;    // v1.4.0: jeda antar percobaan konek portal
 
 // Daftar jaringan hasil scan (disimpan ringkas, maks 12).
 static const int PORTAL_MAX_NET = 12;
@@ -55,20 +62,18 @@ static String portalEscapeHtml(const String &s) {
   return o;
 }
 
-// Simpan SSID + password WiFi ke NVS (namespace "aquasmart", kunci sama
-// dengan yang dibaca loadConfigFromNvs + tools/provision_nvs).
+// Simpan SSID + password WiFi ke daftar jaringan tersimpan (v1.4.0:
+// wifiUpsert di aqs_network.h — tambah baru / update password SSID lama,
+// maks 5, kunci lama "ssid"/"pass" ikut disetel ke jaringan ini).
 static bool portalSaveWifi(const String &ssid, const String &pass) {
-  Preferences prefs;
-  if (!prefs.begin("aquasmart", false)) return false;
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.end();
-  return true;
+  wifiUpsert(ssid, pass);
+  return savedWifiCount > 0 && savedWifi[0].ssid == ssid;
 }
 
 static void portalStartScan() {
   portalScanDone = false;
   portalNetCount = 0;
+  portalLastScan = millis();
   WiFi.scanNetworks(true);  // async: langsung kembali, hasil dicek di portalTick
 }
 
@@ -84,6 +89,16 @@ static void portalHandleRoot() {
   h += (WiFi.status() == WL_CONNECTED) ? "tersambung ke " + portalEscapeHtml(WiFi.SSID())
                                         : "offline (belum tersambung)";
   h += "</p>";
+  h += "<p>Jaringan tersimpan: ";
+  if (savedWifiCount == 0) {
+    h += "belum ada";
+  } else {
+    for (int i = 0; i < savedWifiCount; ++i) {
+      if (i) h += ", ";
+      h += portalEscapeHtml(savedWifi[i].ssid);
+    }
+  }
+  h += " (maks 5, yang baru disimpan jadi prioritas)</p>";
   if (!portalScanDone) {
     h += "<p>Memindai jaringan WiFi di sekitar...</p>";
   } else if (portalNetCount == 0) {
@@ -148,6 +163,10 @@ static void portalHandleConnect() {
 
 static void portalStart() {
   if (portalActive) return;
+  // v1.4.0: state machine WiFi diam selama portal aktif (portal yang pegang
+  // radio). Bersihkan hasil scan lama supaya scan portal mulai bersih.
+  wifiState = WIFI_IDLE;
+  WiFi.scanDelete();
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(PORTAL_AP_SSID);
   portalDns.start(53, "*", WiFi.softAPIP());  // semua DNS -> 192.168.4.1 (captive portal)
@@ -201,6 +220,33 @@ static void portalTick(uint32_t now) {
       }
       WiFi.scanDelete();
       portalScanDone = true;
+    }
+  }
+  // v1.4.0: selama portal nyala, scan ulang tiap 30 detik (supaya jaringan
+  // tersimpan yang baru muncul ikut ketemu) dan coba sambung ke jaringan
+  // tersimpan yang ketemu (sinyal terkuat dulu). Kalau tersambung, portal
+  // mati sendiri lewat cek di bawah.
+  if (portalScanDone && WiFi.status() != WL_CONNECTED) {
+    if (now - portalLastScan >= 30000UL) portalStartScan();
+    if (now - portalLastTry >= 10000UL) {
+      portalLastTry = now;
+      int best = -1;
+      for (int i = 0; i < portalNetCount; ++i) {
+        for (int j = 0; j < savedWifiCount; ++j) {
+          if (portalSsid[i] == savedWifi[j].ssid
+              && (best < 0 || portalRssi[i] > portalRssi[best])) best = i;
+        }
+      }
+      if (best >= 0) {
+        for (int j = 0; j < savedWifiCount; ++j) {
+          if (savedWifi[j].ssid == portalSsid[best]) {
+            Serial.printf("[PORTAL] Mencoba jaringan tersimpan %s (%d dBm)...\n",
+                          portalSsid[best].c_str(), portalRssi[best]);
+            WiFi.begin(portalSsid[best].c_str(), savedWifi[j].pass.c_str());
+            break;
+          }
+        }
+      }
     }
   }
   if (WiFi.status() == WL_CONNECTED) portalStop();
