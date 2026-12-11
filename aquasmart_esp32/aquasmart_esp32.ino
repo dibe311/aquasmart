@@ -50,7 +50,7 @@ void loop() {
   uint32_t now = millis();
 
   updateFeeder(now);          // tutup katup tepat waktu + jadwal pakan otomatis
-  handleOtaSerial();          // v1.1.0: 'U' cek update, 'V' status OTA, 'P' pompa, 'F' pakan
+  handleOtaSerial();          // v1.1.0: 'U' cek update, 'V' status OTA, 'S' status WiFi, 'P' pompa, 'F' pakan
   sampleSensors(now);         // semua sensor dibaca tanpa menahan loop
   // v1.1.1: selama katup feeder terbuka, JANGAN jalankan networkTick/otaTick —
   // updateFeeder() harus selalu jalan tepat waktu supaya katup menutup di
@@ -66,6 +66,6 @@ void loop() {
   if (due(now, nextReport)) {
     nextReport = now + REPORT_INTERVAL_MS;
     report(now);
-    updateDisplay(now);
+    updateDisplay(now, wifiLcdLine0(), wifiLcdLine1());  // v1.4.1: halaman ke-3 = status WiFi
   }
 }
