@@ -6,7 +6,7 @@
 // aqs_common.h SELALU include file ini, dengan atau tanpa config.local.h.
 
 // FW_VERSION HARUS sama dengan versi di manifest — kalau beda, ESP download ulang terus.
-constexpr char FW_VERSION[] = "1.4.3";  // v1.4.3: timeout HTTPS dilonggarkan (handshake 10 dtk)
+constexpr char FW_VERSION[] = "1.4.4";  // v1.4.4: feed watchdog di diagnosis + request (cegah reboot)
 
 constexpr uint32_t CMD_POLL_INTERVAL_MS = 30000UL;  // v1.3.0: polling perintah dashboard tiap 30 detik
 
