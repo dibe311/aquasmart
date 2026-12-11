@@ -215,12 +215,16 @@ int netRequestApi(const String &path, const String &payload, String &response) {
   if (base.startsWith("https://")) {
     if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure();
     else secure.setCACert(ROOT_CA);
-    secure.setHandshakeTimeout(3);
+    // v1.4.3: timeout dilonggarkan. Endpoint backend yang di-resolve ESP
+    // (54.244.18.208) lambat — healthz saja 2,3 detik dari VM cepat — dan
+    // verifikasi RSA-2048 di ESP32 juga lambat. Batas lama (handshake 3 dtk,
+    // total 2 dtk) membuat handshake yang sehat pun gugur jadi -1.
+    secure.setHandshakeTimeout(10);
     if (!http.begin(secure, base + path)) return -1;
   } else {
     if (!netPrivateHttp() || !http.begin(plain, base + path)) return -1;
   }
-  http.setConnectTimeout(2000); http.setTimeout(2000);
+  http.setConnectTimeout(5000); http.setTimeout(10000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.useHTTP10(true);
   http.addHeader("X-Device-Key", cfgDeviceKey);
