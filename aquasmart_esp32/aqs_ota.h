@@ -554,13 +554,31 @@ void otaTick(uint32_t now) {
   }
 }
 
-// Perintah Serial: 'U' cek update sekarang, 'V' tampilkan status OTA.
+// Perintah Serial: 'U' cek update sekarang, 'V' tampilkan status OTA,
+// 'S' tampilkan status WiFi lengkap (v1.4.1).
 void handleOtaSerial() {
   while (Serial.available() > 0) {
     char cmd = Serial.read();
     if (cmd == 'U' || cmd == 'u') {
       Serial.println("[OTA] Cek update manual...");
       otaCheckNow();
+    } else if (cmd == 'S' || cmd == 's') {
+      // v1.4.1: status WiFi lengkap — jaringan, IP, sinyal, daftar tersimpan.
+      Serial.printf("[WIFI] Status: %s\n", WiFi.status() == WL_CONNECTED ? "TERSAMBUNG" : "OFFLINE");
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.printf("[WIFI] SSID: %s | IP: %s | RSSI: %d dBm\n",
+                      WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+      }
+      Serial.printf("[WIFI] Jaringan tersimpan (%d): ", savedWifiCount);
+      for (int i = 0; i < savedWifiCount; ++i) {
+        if (i) Serial.print(", ");
+        Serial.print(savedWifi[i].ssid);
+      }
+      Serial.println();
+      Serial.printf("[WIFI] State: %s | Mode: %s | Portal: %s\n",
+                    wifiStateText(),
+                    WiFi.getMode() == WIFI_AP_STA ? "AP+STA" : "STA",
+                    portalActive ? "aktif" : "mati");
     } else if (cmd == 'V' || cmd == 'v') {
       Serial.printf("[OTA] FW %s | pending=%s | attempts=%d | lastGood=%s | blacklist=%s | rollback=%s | rbstep=%d | manifest=%s\n",
                     FW_VERSION, otaPending.c_str(), otaAttempts, otaLastGood.c_str(),
