@@ -485,6 +485,12 @@ static String netHostOf(const String &url) {
 }
 
 void netDiagnose() {
+  // v1.4.4: beri makan watchdog di antara langkah — tiap langkah bisa blokir
+  // sampai timeout-nya (5-10 dtk) dan kalau ditumpuk dengan telemetri di
+  // iterasi loop yang sama bisa lewat 30 dtk -> watchdog panic + reboot.
+  // (esp_task_wdt_reset aman dipanggil walau WDT belum aktif; .ino sudah
+  // include <esp_task_wdt.h> sebelum header ini.)
+  esp_task_wdt_reset();
   Serial.println("[DIAG] Tes koneksi backend bertahap...");
   if (!netConfigured) { Serial.println("[DIAG] Konfigurasi jaringan belum lengkap."); return; }
   if (WiFi.status() != WL_CONNECTED) { Serial.println("[DIAG] WiFi belum tersambung."); return; }
@@ -497,6 +503,7 @@ void netDiagnose() {
     return;
   }
   Serial.printf("[DIAG] 1. DNS: OK -> %s\n", ip.toString().c_str());
+  esp_task_wdt_reset();
   // 2. TCP 443
   WiFiClient tcp;
   tcp.setTimeout(5000);
@@ -506,6 +513,7 @@ void netDiagnose() {
   }
   Serial.println("[DIAG] 2. TCP 443: OK");
   tcp.stop();
+  esp_task_wdt_reset();
   // 3. TLS handshake (pakai hostname supaya SNI benar)
   WiFiClientSecure secure;
   if (DEVELOPMENT_INSECURE_TLS) secure.setInsecure(); else secure.setCACert(ROOT_CA);
@@ -517,6 +525,7 @@ void netDiagnose() {
   }
   Serial.println("[DIAG] 3. TLS handshake: OK");
   secure.stop();
+  esp_task_wdt_reset();
   // 4. HTTPS GET /healthz
   WiFiClientSecure s2;
   if (DEVELOPMENT_INSECURE_TLS) s2.setInsecure(); else s2.setCACert(ROOT_CA);
@@ -532,6 +541,7 @@ void netDiagnose() {
   Serial.printf("[DIAG] 4. HTTPS GET /healthz: HTTP %d (%s)\n",
                 status, http.errorToString(status).c_str());
   http.end();
+  esp_task_wdt_reset();
 }
 
 void networkTick(uint32_t now) {
@@ -563,8 +573,10 @@ void networkTick(uint32_t now) {
   if (netPendingTelemetry.length() || due(now, netNextTelemetry)) {
     if (!netPendingTelemetry.length()) netBuildTelemetry();
     String response;
+    esp_task_wdt_reset();  // v1.4.4: request bisa blokir sampai 10 dtk
     int status = netRequestApi("/api/devices/" + cfgDeviceId + "/telemetry",
                                netPendingTelemetry, response);
+    esp_task_wdt_reset();
     netLastTelemetryStatus = status;
     if (status == 201 || status == 409 || status == 422) {
       netPendingTelemetry = "";
