@@ -150,7 +150,9 @@ bool otaFetchManifest(JsonDocument &doc, String &err) {
   WiFiClientSecure secure;
   HTTPClient http;
   if (!otaHttpGet(url, http, secure)) { err = "http.begin gagal / bukan https"; return false; }
+  esp_task_wdt_reset();  // v1.4.4: GET bisa blokir sampai 15 dtk
   int status = http.GET();
+  esp_task_wdt_reset();
   if (status != 200) { err = "manifest HTTP " + String(status) + " (" + http.errorToString(status) + ")"; http.end(); return false; }
   String body = http.getString();
   http.end();
