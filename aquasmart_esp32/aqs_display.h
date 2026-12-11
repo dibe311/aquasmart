@@ -10,7 +10,7 @@
 
 LiquidCrystal_I2C *lcd = nullptr;
 uint8_t lcdAddr = LCD_FALLBACK_ADDRESS;
-bool showSecondPage = false;
+uint8_t displayPage = 0;  // v1.4.1: 0 suhu/pompa, 1 jarak/TDS, 2 WiFi — bergantian tiap 2 detik
 
 uint8_t scanI2C() {
   uint8_t found = 0;
@@ -69,23 +69,30 @@ String feedText(uint32_t now) {
   return feederEnabled() ? "Feed:" + String(feedRemainingSeconds(now)) + "s" : String("Feed:OFF");
 }
 
-// ---------- LCD: dua halaman bergantian ----------
-void updateDisplay(uint32_t now) {
+// ---------- LCD: tiga halaman bergantian (v1.4.1: + halaman WiFi) ----------
+// wifiLine0/wifiLine1 dari wifiLcdLine0()/wifiLcdLine1() di aqs_network.h
+// (diteruskan .ino — display.h sendiri tidak include WiFi.h).
+void updateDisplay(uint32_t now, const String &wifiLine0, const String &wifiLine1) {
   if (!lcd) return;
-  if (!showSecondPage) {
+  if (displayPage == 0) {
     String left = isfinite(temperature) ? "T:" + String(temperature, 1) + "C" : String("T:N/A");
     while (left.length() < 8) left += ' ';
     printLine(0, left + "Pmp:" + String(pompaStatus ? "ON" : "OFF"));
     String clear = adcReady && ENABLE_TURBIDITY ? "K:" + String(lround(clarityPercent())) + "%" : String("K:--");
     while (clear.length() < 7) clear += ' ';
     printLine(1, feederOpen ? String(">> FEEDING... <<") : clear + feedText(now));
-  } else {
+  } else if (displayPage == 1) {
     float distance = waterDistanceCm();
     printLine(0, isfinite(distance) ? "Jarak:" + String(distance, 1) + "cm" : String("Jarak: N/A"));
     printLine(1, feederOpen ? String(">> FEEDING... <<")
                             : (adcReady && ENABLE_TDS ? "TDS:" + String(lround(tdsPpm())) + "ppm" : String("TDS: --")));
+  } else {
+    // Halaman WiFi: baris 0 = jaringan yang dipakai, baris 1 = IP-nya.
+    // Offline: "WiFi: OFFLINE" + "memindai..." / "menyambung...".
+    printLine(0, wifiLine0);
+    printLine(1, wifiLine1);
   }
-  showSecondPage = !showSecondPage;
+  displayPage = (displayPage + 1) % 3;
 }
 
 // ---------- Serial Monitor ----------
