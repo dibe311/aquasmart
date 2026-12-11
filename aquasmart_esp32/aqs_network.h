@@ -12,6 +12,12 @@
 // config.local.h sebagai fallback. Jadi firmware hasil CI (tanpa kredensial)
 // tetap jalan di perangkat yang sudah di-provisioning sekali via USB.
 // NVS ditulis oleh sketch tools/provision_nvs — JANGAN kirim kredensial lewat chat.
+//
+// v1.4.0: multi-WiFi — daftar jaringan tersimpan (NVS kunci "wifi_nets",
+// JSON, maks 5). Saat offline, device SELALU scan dan mencoba jaringan
+// tersimpan yang ketemu (sinyal terkuat dulu), lalu scan ulang berkala.
+// Portal tetap jadi jalan tambah jaringan baru (disimpan ke daftar, bukan
+// menimpa satu-satunya SSID seperti dulu).
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -33,9 +39,130 @@ int netLastTelemetryStatus = 0;
 String cfgSsid, cfgPass, cfgDeviceKey, cfgDeviceId, cfgApiBase, cfgOtaUrlOverride;
 bool cfgFromNvs = false;
 
+// ---- v1.4.0: daftar jaringan WiFi tersimpan (multi-WiFi) ----
+// Disimpan di NVS kunci "wifi_nets" sebagai JSON:
+//   [{"s":"SSID1","p":"pass1"},{"s":"SSID2","p":"pass2"}]
+// Urutan = prioritas (paling baru di depan). Kunci lama "ssid"/"pass" tetap
+// ditulis (= jaringan pertama) supaya tools/provision_nvs dan kode lama
+// tetap jalan.
+static const int WIFI_MAX_SAVED = 5;
+struct SavedWifi { String ssid; String pass; };
+static SavedWifi savedWifi[WIFI_MAX_SAVED];
+static int savedWifiCount = 0;
+
+static String wifiNetsJson() {
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  for (int i = 0; i < savedWifiCount; ++i) {
+    JsonObject o = arr.add<JsonObject>();
+    o["s"] = savedWifi[i].ssid;
+    o["p"] = savedWifi[i].pass;
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+static void wifiSaveList() {
+  Preferences prefs;
+  if (!prefs.begin("aquasmart", false)) return;
+  prefs.putString("wifi_nets", wifiNetsJson());
+  if (savedWifiCount > 0) {
+    prefs.putString("ssid", savedWifi[0].ssid);
+    prefs.putString("pass", savedWifi[0].pass);
+  }
+  prefs.end();
+}
+
+// Masukkan jaringan ke daftar (paling depan = prioritas tertinggi).
+// Kalau SSID sudah ada, password diupdate dan dipindah ke depan.
+static void wifiUpsert(const String &ssid, const String &pass) {
+  if (ssid.length() == 0 || ssid.length() > 32) return;
+  int at = -1;
+  for (int i = 0; i < savedWifiCount; ++i) {
+    if (savedWifi[i].ssid == ssid) { at = i; break; }
+  }
+  if (at == 0) {
+    savedWifi[0].pass = pass;
+  } else if (at > 0) {
+    SavedWifi w = savedWifi[at];
+    for (int i = at; i > 0; --i) savedWifi[i] = savedWifi[i - 1];
+    savedWifi[0] = w;
+    savedWifi[0].pass = pass;
+  } else {
+    if (savedWifiCount < WIFI_MAX_SAVED) ++savedWifiCount;
+    for (int i = savedWifiCount - 1; i > 0; --i) savedWifi[i] = savedWifi[i - 1];
+    savedWifi[0].ssid = ssid;
+    savedWifi[0].pass = pass;
+  }
+  wifiSaveList();
+}
+
+// Muat daftar dari NVS. Kalau kunci "wifi_nets" belum ada, daftar diisi dari
+// NVS lama ("ssid"/"pass") lalu dari config.local.h (migrasi sekali jalan).
+static void wifiLoadList() {
+  savedWifiCount = 0;
+  Preferences prefs;
+  if (!prefs.begin("aquasmart", false)) return;
+  String raw = prefs.getString("wifi_nets", "");
+  if (raw.length()) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, raw)) {
+      JsonArray arr = doc.as<JsonArray>();
+      for (JsonObject o : arr) {
+        if (savedWifiCount >= WIFI_MAX_SAVED) break;
+        String s = o["s"].as<String>();
+        String p = o["p"].as<String>();
+        if (s.length() && s.length() <= 32) {
+          savedWifi[savedWifiCount].ssid = s;
+          savedWifi[savedWifiCount].pass = p;
+          ++savedWifiCount;
+        }
+      }
+      cfgFromNvs = true;
+    }
+  }
+  bool seeded = false;
+  auto seedOne = [&](const String &s, const String &p) {
+    if (s.length() == 0 || s.length() > 32 || s == "GANTI_SEBELUM_UPLOAD") return;
+    for (int i = 0; i < savedWifiCount; ++i) {
+      if (savedWifi[i].ssid == s) return;
+    }
+    if (savedWifiCount < WIFI_MAX_SAVED) {
+      savedWifi[savedWifiCount].ssid = s;
+      savedWifi[savedWifiCount].pass = p;
+      ++savedWifiCount;
+      seeded = true;
+    }
+  };
+  String legacySsid = prefs.getString("ssid", "");
+  String legacyPass = prefs.getString("pass", "");
+  if (legacySsid.length()) cfgFromNvs = true;
+  seedOne(legacySsid, legacyPass);
+  seedOne(String(WIFI_SSID), String(WIFI_PASSWORD));
+  if (seeded || raw.length() == 0) {
+    // Simpan hasil migrasi / daftar awal — pakai handle prefs yang sudah
+    // terbuka (jangan buka namespace yang sama dua kali).
+    prefs.putString("wifi_nets", wifiNetsJson());
+    if (savedWifiCount > 0) {
+      prefs.putString("ssid", savedWifi[0].ssid);
+      prefs.putString("pass", savedWifi[0].pass);
+    }
+  }
+  prefs.end();
+  // cfgSsid/cfgPass = jaringan prioritas tertinggi (dipakai pesan boot +
+  // kode lain yang baca satu SSID). Kalau daftar kosong, berisi placeholder
+  // dari config.local.h sehingga netConfigured jadi false.
+  if (savedWifiCount > 0) {
+    cfgSsid = savedWifi[0].ssid;
+    cfgPass = savedWifi[0].pass;
+  } else {
+    cfgSsid = String(WIFI_SSID);
+    cfgPass = String(WIFI_PASSWORD);
+  }
+}
+
 void loadConfigFromNvs() {
-  cfgSsid = String(WIFI_SSID);
-  cfgPass = String(WIFI_PASSWORD);
   cfgDeviceKey = String(DEVICE_KEY);
   cfgDeviceId = String(DEVICE_ID);
   cfgApiBase = String(API_BASE);
@@ -46,8 +173,8 @@ void loadConfigFromNvs() {
     String v = prefs.getString(key, "");
     if (v.length()) { out = v; cfgFromNvs = true; }
   };
-  take("ssid", cfgSsid);
-  take("pass", cfgPass);
+  // SSID/password WiFi TIDAK dibaca di sini lagi (v1.4.0: diurus wifiLoadList
+  // sebagai daftar jaringan tersimpan).
   take("key", cfgDeviceKey);
   take("id", cfgDeviceId);
   take("api", cfgApiBase);
@@ -152,9 +279,9 @@ void netBuildTelemetry() {
 }
 
 void initNetwork() {
-  loadConfigFromNvs();
-  netConfigured = cfgSsid != "GANTI_SEBELUM_UPLOAD"
-    && cfgPass != "GANTI_SEBELUM_UPLOAD"
+  wifiLoadList();       // v1.4.0: daftar jaringan tersimpan (NVS -> lama -> config.local.h)
+  loadConfigFromNvs();  // kunci/id/api/ota_url (SSID/password diurus wifiLoadList)
+  netConfigured = savedWifiCount > 0
     && cfgDeviceKey != "GANTI_SEBELUM_UPLOAD"
     && cfgDeviceId != "GANTI_SEBELUM_UPLOAD"
     && cfgApiBase.indexOf("GANTI_SEBELUM_UPLOAD") < 0;
@@ -162,14 +289,14 @@ void initNetwork() {
       && String(ROOT_CA).indexOf("BEGIN CERTIFICATE") < 0) netConfigured = false;
   if (DEVELOPMENT_INSECURE_TLS) Serial.println("PERINGATAN: verifikasi identitas TLS DIMATIKAN. Hanya untuk pengembangan.");
   netSessionId = "esp32-" + String(uint32_t(ESP.getEfuseMac()), HEX) + "-" + String(esp_random(), HEX);
-  // WiFi.begin() cukup SEKALI di sini. setAutoReconnect(true) membuat stack
-  // WiFi mencoba nyambung sendiri berulang kali; memanggil begin() lagi saat
-  // percobaan masih jalan justru membatalkannya ("sta is connecting, cannot
-  // set config") dan board tidak pernah sempat connect.
+  // v1.4.0: TIDAK ada WiFi.begin() di sini. State machine (wifiTick) yang
+  // scan dulu lalu mencoba jaringan tersimpan yang ketemu (sinyal terkuat
+  // dulu). setAutoReconnect(false): retry diurus state machine supaya tidak
+  // berebut dengan begin() manual ("sta is connecting, cannot set config").
   if (netConfigured) {
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
+    WiFi.setAutoReconnect(false);
+    Serial.printf("[WIFI] %d jaringan tersimpan, memindai...\n", savedWifiCount);
   }
   netOfflineAt = millis();
   Serial.println(netConfigured
@@ -179,28 +306,142 @@ void initNetwork() {
 
 bool netOnline() { return netConnectedBefore && WiFi.status() == WL_CONNECTED; }
 
+// ---- v1.4.0: state machine multi-WiFi (non-blocking) ----
+// Selalu scan dan mencoba jaringan tersimpan yang ketemu, sinyal terkuat
+// dulu; kalau semua gagal, tunggu lalu scan ulang. Tidak ada delay() di
+// sini — semua tunggu pakai deadline millis() supaya pompa/feeder tetap
+// jalan tepat waktu.
+static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000UL;  // tunggu 1 percobaan
+static const uint32_t WIFI_RESCAN_MS = 20000UL;           // jeda antar scan
+static const uint32_t WIFI_SCAN_TIMEOUT_MS = 15000UL;
+enum WifiState : uint8_t { WIFI_IDLE, WIFI_SCANNING, WIFI_BEGIN_WAIT, WIFI_CONNECTING, WIFI_BACKOFF };
+static WifiState wifiState = WIFI_IDLE;
+static uint32_t wifiStateAt = 0;
+static int wifiTryIndex = 0;
+static int wifiCandCount = 0;
+static String wifiCandSsid[WIFI_MAX_SAVED];
+static String wifiCandPass[WIFI_MAX_SAVED];
+static int wifiCandRssi[WIFI_MAX_SAVED];
+
+// Coba kandidat berikutnya; kalau habis, masuk backoff lalu scan ulang.
+static void wifiTryNext(uint32_t now) {
+  if (wifiTryIndex < wifiCandCount) {
+    Serial.printf("[WIFI] Mencoba %s (%d dBm)...\n",
+                  wifiCandSsid[wifiTryIndex].c_str(), wifiCandRssi[wifiTryIndex]);
+    WiFi.disconnect();
+    wifiState = WIFI_BEGIN_WAIT;
+    wifiStateAt = now;
+  } else {
+    wifiState = WIFI_BACKOFF;
+    wifiStateAt = now;
+  }
+}
+
+static void wifiTick(uint32_t now) {
+  if (WiFi.status() == WL_CONNECTED) { wifiState = WIFI_IDLE; return; }
+  // Portal aktif (mode AP_STA) — portal yang pegang radio (scan + retry
+  // jaringan tersimpan ada di portalTick). State machine diam dulu.
+  if (WiFi.getMode() == WIFI_AP_STA) return;
+  switch (wifiState) {
+    case WIFI_IDLE: {
+      WiFi.scanNetworks(true);  // async: langsung kembali
+      wifiState = WIFI_SCANNING;
+      wifiStateAt = now;
+      break;
+    }
+    case WIFI_SCANNING: {
+      int n = WiFi.scanComplete();
+      if (n == -2) {  // scan masih jalan
+        if (now - wifiStateAt > WIFI_SCAN_TIMEOUT_MS) {
+          WiFi.scanDelete();
+          wifiState = WIFI_BACKOFF;
+          wifiStateAt = now;
+        }
+        return;
+      }
+      wifiCandCount = 0;
+      if (n > 0) {
+        for (int i = 0; i < n; ++i) {
+          String ssid = WiFi.SSID(i);
+          for (int j = 0; j < savedWifiCount && wifiCandCount < WIFI_MAX_SAVED; ++j) {
+            if (savedWifi[j].ssid == ssid) {
+              wifiCandSsid[wifiCandCount] = ssid;
+              wifiCandPass[wifiCandCount] = savedWifi[j].pass;
+              wifiCandRssi[wifiCandCount] = WiFi.RSSI(i);
+              ++wifiCandCount;
+              break;
+            }
+          }
+        }
+        // Urutkan kandidat: sinyal terkuat dulu.
+        for (int a = 0; a < wifiCandCount; ++a) {
+          for (int b = a + 1; b < wifiCandCount; ++b) {
+            if (wifiCandRssi[b] > wifiCandRssi[a]) {
+              String ts = wifiCandSsid[a]; wifiCandSsid[a] = wifiCandSsid[b]; wifiCandSsid[b] = ts;
+              String tp = wifiCandPass[a]; wifiCandPass[a] = wifiCandPass[b]; wifiCandPass[b] = tp;
+              int tr = wifiCandRssi[a]; wifiCandRssi[a] = wifiCandRssi[b]; wifiCandRssi[b] = tr;
+            }
+          }
+        }
+        WiFi.scanDelete();
+      } else if (n == -1) {
+        WiFi.scanDelete();
+      }
+      if (wifiCandCount == 0) {
+        Serial.println("[WIFI] Scan selesai: tidak ada jaringan tersimpan di sekitar.");
+        wifiState = WIFI_BACKOFF;
+        wifiStateAt = now;
+      } else {
+        wifiTryIndex = 0;
+        wifiTryNext(now);
+      }
+      break;
+    }
+    case WIFI_BEGIN_WAIT: {
+      // begin() hanya kalau stack tidak sedang mencoba nyambung (menghindari
+      // "sta is connecting, cannot set config").
+      wl_status_t st = WiFi.status();
+      if (st == WL_DISCONNECTED || st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL
+          || now - wifiStateAt > 1000UL) {
+        WiFi.begin(wifiCandSsid[wifiTryIndex].c_str(), wifiCandPass[wifiTryIndex].c_str());
+        wifiState = WIFI_CONNECTING;
+        wifiStateAt = now;
+      }
+      break;
+    }
+    case WIFI_CONNECTING: {
+      if (WiFi.status() == WL_CONNECTED) { wifiState = WIFI_IDLE; return; }
+      bool failed = WiFi.status() == WL_CONNECT_FAILED
+                    || (now - wifiStateAt >= WIFI_CONNECT_TIMEOUT_MS);
+      if (failed) {
+        Serial.printf("[WIFI] Gagal tersambung ke %s.\n", wifiCandSsid[wifiTryIndex].c_str());
+        ++wifiTryIndex;
+        wifiTryNext(now);
+      }
+      break;
+    }
+    case WIFI_BACKOFF: {
+      if (now - wifiStateAt >= WIFI_RESCAN_MS) wifiState = WIFI_IDLE;
+      break;
+    }
+  }
+}
+
 void networkTick(uint32_t now) {
   if (!netConfigured) return;
   bool connected = WiFi.status() == WL_CONNECTED;
   if (!connected) {
     if (netConnectedBefore) {
       netOfflineAt = now; netConnectedBefore = false;
-      Serial.println("[WIFI] Koneksi terputus, mencoba lagi...");
+      Serial.println("[WIFI] Koneksi terputus, memindai jaringan tersimpan...");
+      wifiState = WIFI_IDLE;
+      wifiStateAt = now;
     }
-    // Tidak ada WiFi.begin() lagi di sini: begin() sudah sekali di initNetwork
-    // dan auto-reconnect stack yang mengurus percobaan ulangnya. Memanggil
-    // disconnect()+begin() berulang adalah sumber error "sta is connecting,
-    // cannot set config".
-    // v1.1.1: backstop "offline > 5 menit -> ESP.restart()" DIHAPUS. Restart
-    // paksa saat WiFi mati justru membunuh sensor/aktuator yang masih jalan
-    // dan bisa mengulang loop reboot tanpa pernah memperbaiki WiFi.
-    // netOfflineAt hanya untuk diagnostik (log tiap 60 detik di bawah).
-    static uint32_t lastOfflineLog = 0;
-    if (now - lastOfflineLog >= 60000UL) {
-      lastOfflineLog = now;
-      Serial.printf("[WIFI] Masih offline %lu detik, menunggu auto-reconnect...\n",
-                    (unsigned long)((now - netOfflineAt) / 1000));
-    }
+    // v1.4.0: state machine multi-WiFi (scan -> coba kandidat -> backoff).
+    // v1.1.1: backstop "offline > 5 menit -> ESP.restart()" TETAP DIHAPUS.
+    // Restart paksa saat WiFi mati justru membunuh sensor/aktuator yang
+    // masih jalan dan bisa mengulang loop reboot tanpa pernah memperbaiki WiFi.
+    wifiTick(now);
     return;
   }
   if (!netConnectedBefore) {
