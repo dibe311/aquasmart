@@ -151,7 +151,7 @@ bool otaFetchManifest(JsonDocument &doc, String &err) {
   HTTPClient http;
   if (!otaHttpGet(url, http, secure)) { err = "http.begin gagal / bukan https"; return false; }
   int status = http.GET();
-  if (status != 200) { err = "manifest HTTP " + String(status); http.end(); return false; }
+  if (status != 200) { err = "manifest HTTP " + String(status) + " (" + http.errorToString(status) + ")"; http.end(); return false; }
   String body = http.getString();
   http.end();
   DeserializationError e = deserializeJson(doc, body);
@@ -555,13 +555,16 @@ void otaTick(uint32_t now) {
 }
 
 // Perintah Serial: 'U' cek update sekarang, 'V' tampilkan status OTA,
-// 'S' tampilkan status WiFi lengkap (v1.4.1).
+// 'S' tampilkan status WiFi lengkap (v1.4.1), 'D' diagnosis koneksi (v1.4.2).
 void handleOtaSerial() {
   while (Serial.available() > 0) {
     char cmd = Serial.read();
     if (cmd == 'U' || cmd == 'u') {
       Serial.println("[OTA] Cek update manual...");
       otaCheckNow();
+    } else if (cmd == 'D' || cmd == 'd') {
+      // v1.4.2: tes koneksi bertahap DNS -> TCP -> TLS -> HTTPS.
+      netDiagnose();
     } else if (cmd == 'S' || cmd == 's') {
       // v1.4.1: status WiFi lengkap — jaringan, IP, sinyal, daftar tersimpan.
       Serial.printf("[WIFI] Status: %s\n", WiFi.status() == WL_CONNECTED ? "TERSAMBUNG" : "OFFLINE");
